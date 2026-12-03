@@ -324,13 +324,30 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
     return availableCombinations.filter(c => trUpper(c).includes(q))
   }, [availableCombinations, suggestionSearch])
 
+  const persistCodes = (nextSingles, nextDuals, notifyText) => {
+    const sortedSingles = sortTr([...new Set(nextSingles.map(s => trUpper(String(s || '').trim())).filter(Boolean))])
+    const sortedDuals = sortTr([...new Set(nextDuals.map(s => trUpper(String(s || '').trim())).filter(Boolean))])
+    const mergedCodes = sortTr([...new Set([...sortedSingles, ...sortedDuals])])
+    setSingleCodes(sortedSingles.join(', '))
+    setDualCodes(sortedDuals.join(', '))
+    onSaveSettings({
+      ...db.settings,
+      singleCodes: sortedSingles,
+      dualCodes: sortedDuals,
+      rightCodes: mergedCodes,
+      leftCodes: mergedCodes,
+      codes: mergedCodes
+    })
+    if (notifyText) onNotify?.(notifyText)
+  }
+
   const handleAddAllFilteredSuggestions = () => {
     if (filteredSuggestions.length === 0) return
     if (!window.confirm(dispTr(`Filtrelenen ${filteredSuggestions.length} adet yeni kombinasyonu çift renk klipsler listesine eklemek istiyor musunuz?`))) {
       return
     }
     const nextList = sortTr([...new Set([...parsedDualCodes, ...filteredSuggestions])])
-    setDualCodes(nextList.join(', '))
+    persistCodes(parsedSingleCodes, nextList, `${filteredSuggestions.length} yeni çift renk klips eklendi`)
   }
 
   const handleAddSingleCode = (raw) => {
@@ -341,7 +358,7 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
       return
     }
     const nextList = sortTr([...parsedSingleCodes, code])
-    setSingleCodes(nextList.join(', '))
+    persistCodes(nextList, parsedDualCodes, `"${code}" düz klipsler listesine eklendi`)
     setNewSingleCodeInput('')
   }
 
@@ -352,9 +369,12 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
         return
       }
       onRenameKlips?.(code, '')
+      const nextList = parsedSingleCodes.filter(c => trUpper(c) !== trUpper(code))
+      setSingleCodes(nextList.join(', '))
+      return
     }
     const nextList = parsedSingleCodes.filter(c => trUpper(c) !== trUpper(code))
-    setSingleCodes(nextList.join(', '))
+    persistCodes(nextList, parsedDualCodes, `"${code}" düz klipsler listesinden silindi`)
   }
 
   const handleRenameSingleCode = (oldCode) => {
@@ -388,7 +408,7 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
       return
     }
     const nextList = sortTr([...parsedDualCodes, code])
-    setDualCodes(nextList.join(', '))
+    persistCodes(parsedSingleCodes, nextList, `"${code}" çift renk klipsler listesine eklendi`)
     setNewDualCodeInput('')
   }
 
@@ -399,9 +419,12 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
         return
       }
       onRenameKlips?.(code, '')
+      const nextList = parsedDualCodes.filter(c => trUpper(c) !== trUpper(code))
+      setDualCodes(nextList.join(', '))
+      return
     }
     const nextList = parsedDualCodes.filter(c => trUpper(c) !== trUpper(code))
-    setDualCodes(nextList.join(', '))
+    persistCodes(parsedSingleCodes, nextList, `"${code}" çift renk klipsler listesinden silindi`)
   }
 
   const handleRenameDualCode = (oldCode) => {
@@ -916,8 +939,8 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
                             type="button"
                             className="btn small"
                             style={{ fontSize: 11, padding: '4px 8px' }}
-                            onClick={() => handleAddSingleCode(code)}
-                            title={dispTr('Bu kodu düz klipsler listesine ekler')}
+                            onClick={() => code.includes('-') ? handleAddDualCode(code) : handleAddSingleCode(code)}
+                            title={dispTr(code.includes('-') ? 'Bu kodu çift renk klipsler listesine ekler' : 'Bu kodu düz klipsler listesine ekler')}
                           >
                             ➕ {dispTr('Ayarlara Ekle')}
                           </button>

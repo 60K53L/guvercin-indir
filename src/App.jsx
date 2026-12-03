@@ -1545,6 +1545,7 @@ const upsertPairing = useCallback(async (p) => {
             onSaveSettings={saveSettings}
             onNotify={notify}
             onOpenBird={openBird}
+            onUpsertBird={upsertBird}
           />
         )}
 

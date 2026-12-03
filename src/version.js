@@ -1,5 +1,5 @@
 export const APP_VERSION = '1.0.82'
-export const BUILD_TIME = '20261202-1258'
+export const BUILD_TIME = '20261203-1555'
 
 /**
  * Herkese açık indirme bağlantıları.

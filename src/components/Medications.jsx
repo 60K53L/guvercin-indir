@@ -1,7 +1,8 @@
 import { useState, useMemo } from 'react'
 import {
   trUpper, fmtDate, todayIso, diffDays, byId, ringOf, compareBirds,
-  sortTr, DEFAULT_MED_CATEGORIES, matchMedicationCategory, uid, trSearch, dispTr
+  sortTr, DEFAULT_MED_CATEGORIES, matchMedicationCategory, uid, trSearch, dispTr,
+  getVaccineInfo, isGone
 } from '../lib.js'
 import Ring from './Ring.jsx'
 
@@ -15,9 +16,10 @@ export default function Medications({
   onRemoveSupplement,
   onSaveSettings,
   onNotify,
-  onOpenBird
+  onOpenBird,
+  onUpsertBird
 }) {
-  const [activeTab, setActiveTab] = useState('guide') // 'guide' | 'vaccines' | 'supplements'
+  const [activeTab, setActiveTab] = useState('guide') // 'guide' | 'vaccines' | 'status' | 'supplements'
   const [editingMed, setEditingMed] = useState(null)
   const [editingVac, setEditingVac] = useState(null)
   const [editingSup, setEditingSup] = useState(null)
@@ -30,6 +32,8 @@ export default function Medications({
   const [selectedCategory, setSelectedCategory] = useState('')
   const [showCategoryManager, setShowCategoryManager] = useState(false)
   const [showCategoryChips, setShowCategoryChips] = useState(false)
+  const [vacStatFilter, setVacStatFilter] = useState('') // '' | 'none' | 'one' | 'done'
+  const [openVacDate, setOpenVacDate] = useState(null)
 
   // Tanımlı kategoriler (kullanıcı ayarlarından veya varsayılanlar)
   const categories = useMemo(() => {
@@ -188,6 +192,84 @@ export default function Medications({
     }).length
   }, [db.vaccinations])
 
+  // Mevcut kuşların aşı durumu istatistikleri (aşısız, tek doz, aşısı tamam)
+  const vaccineStats = useMemo(() => {
+    const t = trSearch(search)
+    const today = todayIso()
+    const activeBirds = (db.birds || []).filter(b => {
+      if (isGone(b)) return false
+      if (!t) return true
+      return trSearch([ringOf(b), b.name, b.cinsi].filter(Boolean).join(' ')).includes(t)
+    })
+    const noneBirds = []
+    const oneDoseBirds = []
+    const completeBirds = []
+    let dueDose2Count = 0
+    for (const b of activeBirds) {
+      const vInfo = getVaccineInfo(b, db.pairings || [])
+      if (vInfo.isComplete) {
+        completeBirds.push(b)
+      } else if (vInfo.dose1 || vInfo.dose2) {
+        oneDoseBirds.push(b)
+        const d1 = b.asiDose1Date || b.asiDose2Date || ''
+        if (d1 && diffDays(today, d1) >= 21) {
+          dueDose2Count++
+        }
+      } else {
+        noneBirds.push(b)
+      }
+    }
+    const sortList = (arr) => [...arr].sort((a, b) => compareBirds(a, b))
+    return {
+      total: activeBirds.length,
+      dueDose2Count,
+      none: sortList(noneBirds),
+      one: sortList(oneDoseBirds),
+      done: sortList(completeBirds)
+    }
+  }, [db.birds, db.pairings, search])
+
+  const handleMarkSingleDose = async (bird, doseNum) => {
+    if (!onUpsertBird || !bird) return
+    const today = todayIso()
+    const label = doseNum === 1 ? '1. Doz' : '2. Doz'
+    if (!window.confirm(dispTr(`${ringOf(bird)} (${bird.name || bird.cinsi || 'Kuş'}) için bugünün tarihiyle (${fmtDate(today)}) ${label} yapıldı olarak işaretlensin mi?`))) {
+      return
+    }
+    try {
+      const updated = doseNum === 1
+        ? { ...bird, asiDose1: true, asiDose1Date: bird.asiDose1Date || today }
+        : { ...bird, asiDose1: true, asiDose2: true, asiDose1Date: bird.asiDose1Date || today, asiDose2Date: today }
+      await onUpsertBird(updated)
+      onNotify?.(`${ringOf(bird)} için ${label} işlendi`)
+    } catch (err) {
+      onNotify?.(`Aşı işlenemedi: ${err.message}`, 'err')
+    }
+  }
+
+  const handleMarkBatchDose2 = async (items, dateKey) => {
+    if (!onUpsertBird || !items?.length) return
+    const today = todayIso()
+    const dateLabel = dateKey && dateKey !== '__NONE__' ? fmtDate(dateKey) : 'Tarihsiz'
+    if (!window.confirm(dispTr(`${dateLabel} grubundaki ${items.length} kuşun tamamına bugünün tarihiyle (${fmtDate(today)}) 2. Doz yapıldı olarak işaretlensin mi?`))) {
+      return
+    }
+    try {
+      for (const b of items) {
+        await onUpsertBird({
+          ...b,
+          asiDose1: true,
+          asiDose2: true,
+          asiDose1Date: b.asiDose1Date || today,
+          asiDose2Date: today
+        })
+      }
+      onNotify?.(`${items.length} kuş için 2. Doz işlendi`)
+    } catch (err) {
+      onNotify?.(`Toplu aşı işlenemedi: ${err.message}`, 'err')
+    }
+  }
+
   // ---------------- TAKVİYELER & YEMLER ----------------
   const supplements = useMemo(() => {
     const t = trSearch(search)
@@ -314,7 +396,7 @@ export default function Medications({
             </button>
           ) : activeTab === 'vaccines' ? (
             <button className="btn primary" onClick={() => setEditingVac({})}>{dispTr('+ Yeni Aşı / Uygulama Kaydet')}</button>
-          ) : (
+          ) : activeTab === 'status' ? null : (
             <button className="btn primary" onClick={() => setEditingSup({})}>{dispTr('+ Yeni Takviye / Yem')}</button>
           )}
         </div>
@@ -336,6 +418,17 @@ export default function Medications({
           {upcomingVacCount > 0 && (
             <span style={{ marginLeft: 6, background: '#ef4444', color: '#fff', borderRadius: 10, padding: '2px 6px', fontSize: 11, fontWeight: 700 }}>
               {upcomingVacCount} {dispTr('Yaklaşan')}
+            </span>
+          )}
+        </button>
+        <button
+          className={`btn ${activeTab === 'status' ? 'primary' : ''}`}
+          onClick={() => setActiveTab('status')}
+        >
+          {dispTr(`📊 Aşı Takibi (${vaccineStats.none.length + vaccineStats.one.length})`)}
+          {vaccineStats.dueDose2Count > 0 && (
+            <span style={{ marginLeft: 6, background: '#ef4444', color: '#fff', borderRadius: 10, padding: '2px 6px', fontSize: 11, fontWeight: 700 }}>
+              {vaccineStats.dueDose2Count} {dispTr('2. Doz')}
             </span>
           )}
         </button>
@@ -545,7 +638,9 @@ export default function Medications({
             ? `${medications.length} kayıt`
             : activeTab === 'vaccines'
               ? `${vaccinations.length} kayıt`
-              : `${supplements.length} kayıt`)}
+              : activeTab === 'status'
+                ? `${vaccineStats.total} kuş`
+                : `${supplements.length} kayıt`)}
         </span>
       </div>
 
@@ -876,6 +971,311 @@ export default function Medications({
               </div>
             )
           })}
+        </div>
+      ) : activeTab === 'status' ? (
+        /* Kuş Aşı Takibi Sekmesi */
+        <div className="vaccine-status-tab">
+          <div className="panel" style={{ marginBottom: 14, padding: 14 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 6 }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 14 }}>
+                  {dispTr('📊 Kuşların Aşı Durumu Özeti')}
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                  {dispTr('Detayını ve tarih gruplarını görmek istediğiniz kutuya dokunun.')}
+                </div>
+              </div>
+              <span className="tag" style={{ fontWeight: 600 }}>
+                {dispTr(`Mevcut Kuş: ${vaccineStats.total}`)}
+              </span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
+              {[
+                { key: 'none', label: 'Aşısız (0 Doz)', count: vaccineStats.none.length, color: '#ef4444', bg: 'rgba(239, 68, 68, 0.10)', border: 'rgba(239, 68, 68, 0.35)' },
+                { key: 'one', label: 'Tek Doz (1 Doz)', count: vaccineStats.one.length, color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.10)', border: 'rgba(245, 158, 11, 0.35)' },
+                { key: 'done', label: 'Aşısı Tamam (2 Doz)', count: vaccineStats.done.length, color: '#10b981', bg: 'rgba(16, 185, 129, 0.10)', border: 'rgba(16, 185, 129, 0.35)' }
+              ].map(stat => {
+                const isSelected = vacStatFilter === stat.key
+                const pct = vaccineStats.total > 0 ? Math.round((stat.count / vaccineStats.total) * 100) : 0
+                return (
+                  <button
+                    key={stat.key}
+                    type="button"
+                    onClick={() => {
+                      setVacStatFilter(prev => prev === stat.key ? '' : stat.key)
+                      setOpenVacDate(null)
+                    }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      padding: '12px 8px',
+                      borderRadius: 10,
+                      border: `1.5px solid ${isSelected ? stat.color : stat.border}`,
+                      background: isSelected ? stat.bg : 'var(--panel-2)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                      boxShadow: isSelected ? `0 0 0 1px ${stat.color}` : 'none'
+                    }}
+                  >
+                    <span style={{ fontSize: 24, fontWeight: 800, color: stat.color, lineHeight: 1.1 }}>
+                      {stat.count}
+                    </span>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)', marginTop: 4 }}>
+                      {dispTr(stat.label)}
+                    </span>
+                    <span className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                      %{pct} {isSelected ? dispTr('▲ Gizle') : dispTr('▼ Aç')}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {vacStatFilter && (() => {
+            const list = vacStatFilter === 'none'
+              ? vaccineStats.none
+              : vacStatFilter === 'one'
+                ? vaccineStats.one
+                : vaccineStats.done
+            const title = vacStatFilter === 'none'
+              ? 'Aşısız Kuşlar (0 Doz)'
+              : vacStatFilter === 'one'
+                ? 'Tek Doz Aşısı Olan Kuşlar (Tarih Grupları)'
+                : 'Aşısı Tamamlanan Kuşlar (2 Doz)'
+
+            if (list.length === 0) {
+              return (
+                <div className="panel" style={{ padding: 24, textAlign: 'center' }}>
+                  <p className="muted" style={{ margin: 0 }}>
+                    {dispTr(`${title} listesinde kuş bulunmuyor.`)}
+                  </p>
+                </div>
+              )
+            }
+
+            if (vacStatFilter === 'one' || vacStatFilter === 'done') {
+              const today = todayIso()
+              const groupsMap = new Map()
+              for (const b of list) {
+                const d = vacStatFilter === 'one'
+                  ? (b.asiDose1Date || b.asiDose2Date || '')
+                  : (b.asiDose2Date || b.asiDose1Date || '')
+                const key = d || '__NONE__'
+                if (!groupsMap.has(key)) groupsMap.set(key, [])
+                groupsMap.get(key).push(b)
+              }
+              const sortedKeys = Array.from(groupsMap.keys()).sort((a, b) => {
+                if (a === '__NONE__') return 1
+                if (b === '__NONE__') return -1
+                return vacStatFilter === 'one' ? a.localeCompare(b) : b.localeCompare(a)
+              })
+
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, padding: '0 4px' }}>
+                    {dispTr(`${title} — ${list.length} kuş`)}
+                  </div>
+                  {sortedKeys.map(key => {
+                    const items = groupsMap.get(key)
+                    const hasDate = key !== '__NONE__'
+                    const daysPassed = hasDate ? diffDays(today, key) : null
+                    const daysLeft = daysPassed !== null ? (21 - daysPassed) : null
+                    const isOpen = openVacDate === key
+
+                    return (
+                      <div key={key} className="panel" style={{ padding: 12 }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: 8,
+                            cursor: 'pointer'
+                          }}
+                          onClick={() => setOpenVacDate(prev => prev === key ? null : key)}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 13.5, fontWeight: 700 }}>
+                              {hasDate ? dispTr(`📅 ${fmtDate(key)} — ${items.length} kuş`) : dispTr(`📅 Tarih Belirtilmemiş — ${items.length} kuş`)}
+                            </span>
+                            {vacStatFilter === 'one' && hasDate && daysPassed !== null && (
+                              <span
+                                className="tag"
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  background: daysPassed >= 21 ? 'rgba(239, 68, 68, 0.14)' : 'rgba(245, 158, 11, 0.14)',
+                                  color: daysPassed >= 21 ? '#ef4444' : '#f59e0b',
+                                  borderColor: daysPassed >= 21 ? 'rgba(239, 68, 68, 0.35)' : 'rgba(245, 158, 11, 0.35)'
+                                }}
+                              >
+                                {daysPassed >= 21
+                                  ? dispTr(`⚠️ ${daysPassed} gün oldu — 2. Doz Zamanı!`)
+                                  : daysPassed === 0
+                                    ? dispTr('✨ Bugün yapıldı (2. Doza 21 gün)')
+                                    : dispTr(`⏳ ${daysPassed} gün önce (2. Doza ${daysLeft} gün)`)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }} onClick={e => e.stopPropagation()}>
+                            {vacStatFilter === 'one' && onUpsertBird && (
+                              <button
+                                type="button"
+                                className="btn small primary"
+                                style={{ fontSize: 11, padding: '4px 8px' }}
+                                onClick={() => handleMarkBatchDose2(items, key)}
+                              >
+                                {dispTr('💉 Tümüne 2. Doz')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn small"
+                              style={{ fontSize: 11, padding: '4px 8px' }}
+                              onClick={() => setOpenVacDate(prev => prev === key ? null : key)}
+                            >
+                              {dispTr(isOpen ? '▲ Gizle' : '▼ Aç')}
+                            </button>
+                          </div>
+                        </div>
+
+                        {isOpen && (
+                          <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--line)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {items.map(b => (
+                              <div
+                                key={b.id}
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 8,
+                                  padding: '6px 8px',
+                                  borderRadius: 8,
+                                  background: 'var(--panel-2)',
+                                  border: '1px solid var(--line)',
+                                  flexWrap: 'wrap'
+                                }}
+                              >
+                                <div
+                                  style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: onOpenBird ? 'pointer' : 'default' }}
+                                  onClick={() => onOpenBird && onOpenBird(b.id)}
+                                >
+                                  <Ring text={ringOf(b)} />
+                                  {(b.name || b.cinsi) && (
+                                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                                      {dispTr(b.name || b.cinsi)}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  {vacStatFilter === 'one' && onUpsertBird && (
+                                    <button
+                                      type="button"
+                                      className="btn small"
+                                      style={{ fontSize: 11, padding: '3px 8px', borderColor: 'rgba(16, 185, 129, 0.5)', color: '#10b981' }}
+                                      onClick={() => handleMarkSingleDose(b, 2)}
+                                    >
+                                      {dispTr('💉 2. Doz')}
+                                    </button>
+                                  )}
+                                  {onOpenBird && (
+                                    <button
+                                      type="button"
+                                      className="btn small"
+                                      style={{ fontSize: 11, padding: '3px 8px' }}
+                                      onClick={() => onOpenBird(b.id)}
+                                    >
+                                      {dispTr('Kartı Aç')}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )
+            }
+
+            return (
+              <div className="panel" style={{ padding: 14 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
+                  {dispTr(`${title} — ${list.length} kuş`)}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {list.map(b => {
+                    const rawDate = b.birthDate || (b.createdAt ? String(b.createdAt).slice(0, 10) : '')
+                    return (
+                      <div
+                        key={b.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '6px 8px',
+                          borderRadius: 8,
+                          background: 'var(--panel-2)',
+                          border: '1px solid var(--line)',
+                          flexWrap: 'wrap'
+                        }}
+                      >
+                        <div
+                          style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: onOpenBird ? 'pointer' : 'default' }}
+                          onClick={() => onOpenBird && onOpenBird(b.id)}
+                        >
+                          <Ring text={ringOf(b)} />
+                          {(b.name || b.cinsi) && (
+                            <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                              {dispTr(b.name || b.cinsi)}
+                            </span>
+                          )}
+                          {rawDate && (
+                            <span className="muted" style={{ fontSize: 11 }}>
+                              ({fmtDate(rawDate)})
+                            </span>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {onUpsertBird && (
+                            <button
+                              type="button"
+                              className="btn small"
+                              style={{ fontSize: 11, padding: '3px 8px', borderColor: 'rgba(245, 158, 11, 0.5)', color: '#f59e0b' }}
+                              onClick={() => handleMarkSingleDose(b, 1)}
+                            >
+                              {dispTr('💉 1. Doz Yap')}
+                            </button>
+                          )}
+                          {onOpenBird && (
+                            <button
+                              type="button"
+                              className="btn small"
+                              style={{ fontSize: 11, padding: '3px 8px' }}
+                              onClick={() => onOpenBird(b.id)}
+                            >
+                              {dispTr('Kartı Aç')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })()}
         </div>
       ) : (
         /* Takviyeler & Yemler Kart Listesi */
