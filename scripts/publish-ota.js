@@ -36,6 +36,45 @@ function bumpPatch(version) {
 }
 
 /**
+ * Son yayından bu yana yapılan git commit'lerinden changelog maddeleri çıkarır.
+ * Asistan veya geliştirici version.js'e madde yazmayı unutsa bile otomatik devreye girer.
+ */
+function extractGitChangelog(lastCommit, customRoot = ROOT) {
+  try {
+    const range = lastCommit ? `${lastCommit}..HEAD` : '-n 15'
+    const cmd = `git log ${range} --pretty=format:"%s"`
+    const stdout = execSync(cmd, { cwd: customRoot, encoding: 'utf8' })
+    const lines = stdout.split('\n').map(l => l.trim()).filter(Boolean)
+
+    const items = []
+    for (const line of lines) {
+      if (/^(chore|test|docs|style|merge|ci):/i.test(line)) continue
+      if (/^Merge\s+/i.test(line)) continue
+
+      let clean = line
+        .replace(/^(feat|fix|refactor|perf)(\([^)]+\))?:\s*/i, '')
+        .trim()
+
+      if (clean) {
+        const upper = clean
+          .replace(/i/g, 'İ')
+          .replace(/ı/g, 'I')
+          .replace(/ç/g, 'Ç')
+          .replace(/ğ/g, 'Ğ')
+          .replace(/ö/g, 'Ö')
+          .replace(/ş/g, 'Ş')
+          .replace(/ü/g, 'Ü')
+          .toUpperCase()
+        if (!items.includes(upper)) items.push(upper)
+      }
+    }
+    return items
+  } catch (e) {
+    return []
+  }
+}
+
+/**
  * CHANGELOG bloğunu metin olarak yeniden üretir.
  *
  * Yeni maddeler YENİ sürüm anahtarına yazılır; eski anahtarda yalnızca
@@ -105,8 +144,13 @@ async function publishOta({ keepBuildTime = false } = {}) {
   // için sürüm artırılmaz.
   const HISTORY = path.join(ROOT, 'scripts', 'publish-history.json')
   let published = []
+  let lastCommit = null
   if (fs.existsSync(HISTORY)) {
-    try { published = JSON.parse(fs.readFileSync(HISTORY, 'utf8')).items || [] } catch {}
+    try {
+      const histData = JSON.parse(fs.readFileSync(HISTORY, 'utf8'))
+      published = histData.items || []
+      lastCommit = histData.lastCommit || null
+    } catch {}
   }
 
   let version = pkg.version
@@ -118,6 +162,28 @@ async function publishOta({ keepBuildTime = false } = {}) {
     newItems = allItems.filter(i => !published.includes(i))
   } catch (e) {
     console.warn('UYARI: version.js okunamadı, değişiklik listesi boş bırakıldı:', e.message)
+  }
+
+  // 0.1 Geliştirici/Asistan version.js'e madde yazmayı UNUTTUYSA otomatik Git analizi devreye girer
+  if (!newItems.length) {
+    const gitItems = extractGitChangelog(lastCommit).filter(i => !published.includes(i))
+    if (gitItems.length) {
+      console.log(`🤖 Otomasyon devrede: version.js boş olduğundan git geçmişinden ${gitItems.length} yeni madde otomatik çıkarıldı!`)
+      newItems = gitItems
+    }
+  }
+
+  // 0.2 Eğer kodda son yayından bu yana değişiklik varsa ama madde bulunamadıysa,
+  // sürümün aynı kalması ve güncellemenin telefona düşmemesi ENGELLENİR:
+  if (!keepBuildTime && !newItems.length) {
+    try {
+      const diffRange = lastCommit ? `${lastCommit}..HEAD` : 'HEAD~1..HEAD'
+      const hasDiff = execSync(`git diff --name-only ${diffRange}`, { cwd: ROOT, encoding: 'utf8' }).trim().length > 0
+      if (hasDiff) {
+        console.log('🤖 Otomasyon devrede: Kod değişiklikleri tespit edildi, genel sürüm güncellemesi atanıyor.')
+        newItems = ['GÜVENLİK, PERFORMANS VE ALTYAPI İYİLEŞTİRMELERİ']
+      }
+    } catch {}
   }
 
   if (!keepBuildTime && newItems.length) {
@@ -187,11 +253,20 @@ async function publishOta({ keepBuildTime = false } = {}) {
   console.log(`> 4. Sürüm bildirimi hazırlandı: version.json (v${version} - ${currentStamp})`)
 
   // Yayınlanan maddelerin tarihçesi: bir sonraki yayına yalnızca yeni maddeler
-  // düşmesi için güncellenir (generic satır tarihçeye yazılmaz).
-  if (newItems.length) {
-    published = published.concat(newItems)
-    fs.writeFileSync(HISTORY, JSON.stringify({ items: published }, null, 2) + '\n', 'utf8')
-    console.log(`   Yalnızca yeni maddeler yazıldı (${newItems.length}); publish-history.json güncellendi`)
+  // düşmesi için güncellenir. Ayrıca son commit SHA'sı da kaydedilir.
+  let currentHead = null
+  try {
+    currentHead = execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim()
+  } catch {}
+
+  if (newItems.length || currentHead) {
+    published = published.concat(newItems.filter(i => !published.includes(i)))
+    const histData = {
+      lastCommit: currentHead || lastCommit,
+      items: published
+    }
+    fs.writeFileSync(HISTORY, JSON.stringify(histData, null, 2) + '\n', 'utf8')
+    console.log(`   Yayın geçmişi güncellendi (${newItems.length} yeni madde, lastCommit: ${currentHead ? currentHead.slice(0, 7) : 'yok'}); publish-history.json güncellendi`)
   }
 
   // 5. Google Drive yedekleme
@@ -242,5 +317,5 @@ if (require.main === module) {
   })
 }
 
-// Testler bu iki saf fonksiyonu kullanır (scripts/test-version-bump.js).
-module.exports = { publishOta, bumpPatch, buildChangelogBlock }
+// Testler bu saf fonksiyonları kullanır (scripts/test-version-bump.js).
+module.exports = { publishOta, bumpPatch, buildChangelogBlock, extractGitChangelog }

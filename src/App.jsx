@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { applyTheme } from './themes.js'
-import { uid, ringOf, sortTr, isFormer, DURUM_ESKI, SEX, statusLabel, setGlobalCodeColors, dispTr, extractAllRingCodes, isDualCode } from './lib.js'
+import { uid, ringOf, sortTr, isFormer, DURUM_ESKI, SEX, statusLabel, setGlobalCodeColors, dispTr, getAffectedFamilyBirdsForNest, currentMateIdOf, trUpper, isDualCode, isGone, trSearch, isKactiPending, kactiRemainingLabel, kactiRemainingHours } from './lib.js'
 import BirdList from './components/BirdList.jsx'
 import BirdForm from './components/BirdForm.jsx'
 import BirdDetail from './components/BirdDetail.jsx'
@@ -13,6 +13,7 @@ import { App as CapApp } from '@capacitor/app'
 import Medications from './components/Medications.jsx'
 import Incubation from './components/Incubation.jsx'
 import TreatmentBoard from './components/TreatmentBoard.jsx'
+import Coop3DPlanner from './components/Coop3DPlanner.jsx'
 import ActivityLogModal from './components/ActivityLogModal.jsx'
 import { emptyDb, normalizeBird } from './schema.js'
 import { initNotificationChannel, syncClutchNotifications } from './notifications.js'
@@ -20,7 +21,7 @@ import { recordActivity, recordSessionLogin, getAllActivities, clearActivities }
 import UpdateModal from './components/UpdateModal.jsx'
 import VersionHistoryModal from './components/VersionHistoryModal.jsx'
 import CoopPicker from './components/CoopPicker.jsx'
-import { ALL_COOPS, birdCoopId, coopList, coopStats, fallbackCoopId, scopeDb, withCoopCinsi, sortCinsi } from './coops.js'
+import { ALL_COOPS, birdCoopId, coopList, coopStats, fallbackCoopId, scopeDb, withCoopCinsi, sortCinsi, isCifthaneCoop, resolveBirdCoopId, isConflictingCrossCoopFoster } from './coops.js'
 import { notifyAppReady, checkForUpdate, rememberDismissedUpdate } from './updater.js'
 import { APP_VERSION } from './version.js'
 
@@ -286,46 +287,133 @@ export default function App() {
       if (part.settings) setSettingsLoaded(true)
       setDb(cur => {
         const next = { ...cur }
-        if (part.birds) {
-          next.birds = part.birds.map(normalizeBird)
+        const pairingsList = part.pairings || next.pairings || cur.pairings || []
+        const activeMatedIds = new Set()
+        for (const p of pairingsList) {
+          if (!isFormer(p)) {
+            if (p.maleId) activeMatedIds.add(p.maleId)
+            if (p.femaleId) activeMatedIds.add(p.femaleId)
+          }
+        }
 
-          // Veritabanı (Firestore) kalıcı aktarımı:
-          // Eski kayıtlarda sağ/sol ayak klipsi henüz ayrıştırılmamış ya da
-          // numara tek alanda duruyor olabilir. Normalize hâli kayıttan
-          // farklıysa (ayak kodu veya AYAK NUMARASI) Firestore'a yazılır.
-          // Yazımdan sonra fark kalmaz, bu yüzden döngüye girmez.
-          const needsDbUpdate = part.birds.filter(b => {
-            const norm = normalizeBird(b)
-            return (b.leftCode || '') !== (norm.leftCode || '') ||
-              (b.rightCode || '') !== (norm.rightCode || '') ||
-              (b.leftNumber || '') !== (norm.leftNumber || '') ||
-              (b.rightNumber || '') !== (norm.rightNumber || '') ||
-              (b.number || '') !== (norm.number || '')
+        if (part.birds) {
+          const needsDbUpdate = []
+          next.birds = part.birds.map(raw => {
+            const norm = normalizeBird(raw)
+            const isDamizlik = norm.status === 'damizlik'
+            const isMated = activeMatedIds.has(norm.id)
+            let updated = norm
+
+            // KESİN KURAL: Damızlık ya da mevcutta eşi olan tüm kuşlar 2 doz aşılandı olarak işaretlenir.
+            if (isDamizlik || isMated) {
+              if (!norm.asiDose1 || !norm.asiDose2) {
+                updated = {
+                  ...norm,
+                  asiDose1: true,
+                  asiDose2: true,
+                  asiDose1Date: norm.asiDose1Date || '2026-11-12',
+                  asiDose2Date: norm.asiDose2Date || '2026-11-24'
+                }
+              }
+            }
+
+            const vaccineNeedsUpdate = (isDamizlik || isMated) && (!raw.asiDose1 || !raw.asiDose2)
+            const feetNeedsUpdate = (raw.leftCode || '') !== (norm.leftCode || '') ||
+              (raw.rightCode || '') !== (norm.rightCode || '') ||
+              (raw.leftNumber || '') !== (norm.leftNumber || '') ||
+              (raw.rightNumber || '') !== (norm.rightNumber || '') ||
+              (raw.number || '') !== (norm.number || '')
+
+            if (vaccineNeedsUpdate || feetNeedsUpdate) {
+              needsDbUpdate.push(updated)
+            }
+            return updated
           })
+
           if (needsDbUpdate.length > 0) {
             setTimeout(() => {
-              for (const raw of needsDbUpdate) {
-                api.birdPut(normalizeBird(raw)).catch(e => console.warn('Kuş Firestore aktarım hatası:', e))
+              for (const norm of needsDbUpdate) {
+                api.birdPut(norm).catch(e => console.warn('Kuş Firestore aktarım hatası:', e))
               }
             }, 300)
           }
         }
-        if (part.pairings) next.pairings = part.pairings
+        if (part.pairings) {
+          next.pairings = part.pairings
+
+          // Otomatik senkronizasyon: Eşlerden biri satılmış/kaçmış/ölmüşse bulutta da 'eski' yap
+          const birdMap = new Map((next.birds || cur.birds || []).map(b => [b.id, b]))
+          const needsPairUpdate = part.pairings.filter(p => {
+            if (p.durum === 'eski') return false
+            const m = p.maleId ? birdMap.get(p.maleId) : null
+            const f = p.femaleId ? birdMap.get(p.femaleId) : null
+            return !m || isGone(m) || !f || isGone(f)
+          })
+          if (needsPairUpdate.length > 0) {
+            setTimeout(() => {
+              for (const p of needsPairUpdate) {
+                api.pairingPut({ ...p, durum: 'eski' }).catch(e => console.warn('Çiftleşme Firestore aktarım hatası:', e))
+              }
+            }, 300)
+          }
+
+          // Eşleşmiş olan kuşların aşı durumlarını güncelle:
+          const updatedMatedIds = new Set()
+          for (const p of part.pairings) {
+            if (!isFormer(p)) {
+              if (p.maleId) updatedMatedIds.add(p.maleId)
+              if (p.femaleId) updatedMatedIds.add(p.femaleId)
+            }
+          }
+          if (next.birds) {
+            const pairBirdsToUpdate = []
+            next.birds = next.birds.map(b => {
+              if ((b.status === 'damizlik' || updatedMatedIds.has(b.id)) && (!b.asiDose1 || !b.asiDose2)) {
+                const vBird = {
+                  ...b,
+                  asiDose1: true,
+                  asiDose2: true,
+                  asiDose1Date: b.asiDose1Date || '2026-11-12',
+                  asiDose2Date: b.asiDose2Date || '2026-11-24'
+                }
+                pairBirdsToUpdate.push(vBird)
+                return vBird
+              }
+              return b
+            })
+            if (pairBirdsToUpdate.length > 0) {
+              setTimeout(() => {
+                for (const pb of pairBirdsToUpdate) {
+                  api.birdPut(pb).catch(e => console.warn('Eşli kuş aşı Firestore aktarım hatası:', e))
+                }
+              }, 300)
+            }
+          }
+        }
         if (part.clutches) next.clutches = part.clutches
         if (part.medications) next.medications = part.medications
         if (part.vaccinations) next.vaccinations = part.vaccinations
         if (part.treatments) next.treatments = part.treatments
         if (part.supplements) next.supplements = part.supplements
         if (part.settings || part.birds) {
-          // Başka cihazdan gelen kodlar da hep alfabetik ve eksiksiz görünsün.
+          // Başka cihazdan gelen kodlar da hep alfabetik görünsün.
           const s = { ...cur.settings, ...(part.settings || {}) }
-          const dummyDb = { settings: s, birds: next.birds || [] }
-          const ringData = extractAllRingCodes(dummyDb)
-          s.singleCodes = ringData.singleCodes
-          s.dualCodes = ringData.dualCodes
-          s.codes = ringData.allCodes
-          s.rightCodes = ringData.allCodes
-          s.leftCodes = ringData.allCodes
+          if (!s.rightCodes || !s.rightCodes.length) {
+            const birdRightCodes = (next.birds || []).map(b => b.rightCode).filter(Boolean)
+            s.rightCodes = sortTr([...new Set(birdRightCodes)])
+          }
+          if (!s.leftCodes || !s.leftCodes.length) {
+            const birdLeftCodes = (next.birds || []).map(b => b.leftCode).filter(Boolean)
+            s.leftCodes = sortTr([...new Set(birdLeftCodes)])
+          }
+          if (!s.codes || !s.codes.length) {
+            s.codes = sortTr([...new Set([...(s.rightCodes || []), ...(s.leftCodes || [])])])
+          }
+          if (Array.isArray(s.dualCodes)) {
+            if (!s.dualCodes.some(c => trSearch(c) === trSearch('KIRMIZI-SARI-SİYAH KLİPS') || trSearch(c) === trSearch('KIRMIZI-SARI-SIYAH KLİPS'))) {
+              s.dualCodes = sortTr([...s.dualCodes, 'KIRMIZI-SARI-SİYAH KLİPS'])
+            }
+          }
           if (Array.isArray(s.cinsi)) s.cinsi = sortCinsi(s.cinsi)
           if (s.coopCinsi && typeof s.coopCinsi === 'object') {
             const norm = {}
@@ -335,6 +423,54 @@ export default function App() {
             s.coopCinsi = norm
           }
           next.settings = s
+
+          const coopsNow = next.settings?.coops || []
+          const hasCift = coopsNow.some(c => isCifthaneCoop(c))
+          if (hasCift && Array.isArray(next.birds) && next.birds.length) {
+            const bMap = new Map(next.birds.map(x => [x.id, x]))
+            const fixedForCloud = []
+            next.birds = next.birds.map(b => {
+              let changed = false
+              let copy = b
+              const bCoopId = resolveBirdCoopId(copy, coopsNow)
+              const bIsCift = isCifthaneCoop(coopsNow.find(c => c.id === bCoopId))
+
+              if (bIsCift && (copy.nestNo || copy.nestNo2)) {
+                copy = {
+                  ...copy,
+                  cifthaneNo: copy.cifthaneNo || copy.nestNo || '',
+                  nestNo: '',
+                  nestNo2: ''
+                }
+                changed = true
+              } else if (!bIsCift && copy.cifthaneNo) {
+                copy = { ...copy, cifthaneNo: '' }
+                changed = true
+              }
+
+              if (copy.status === 'yavru' && copy.fosterParentId) {
+                const fp = bMap.get(copy.fosterParentId)
+                if (fp && isConflictingCrossCoopFoster(copy, fp, coopsNow)) {
+                  copy = {
+                    ...copy,
+                    fosterParentId: '',
+                    ...(/ALTINDA\s*YAVRU/i.test(copy.name || '') ? { name: '' } : {})
+                  }
+                  changed = true
+                }
+              }
+
+              if (changed) fixedForCloud.push(copy)
+              return copy
+            })
+            if (fixedForCloud.length > 0) {
+              setTimeout(() => {
+                for (const fb of fixedForCloud) {
+                  api.birdPut(fb).catch(e => console.warn('Kuş yuvalık/bakıcı Firestore aktarım hatası:', e))
+                }
+              }, 300)
+            }
+          }
         }
         return next
       })
@@ -398,6 +534,8 @@ const upsertPairing = useCallback(async (p) => {
     }
 
     // Yeni MEVCUT eş atandıysa, aynı kuşların önceki mevcut eşlerini eskiye al.
+    let updatedBirdsList = cur.birds
+    const vaccinatedBirds = []
     if (durum === 'simdi') {
       const touched = new Set([record.maleId, record.femaleId].filter(Boolean))
       const demoted = []
@@ -410,10 +548,29 @@ const upsertPairing = useCallback(async (p) => {
         return next
       })
       for (const d of demoted) await api.pairingPut(d)
+
+      // KESİN KURAL: Eşleşen kuşlar (mevcutta eşi olan) 2 doz aşılandı olarak işaretlenir
+      updatedBirdsList = cur.birds.map(b => {
+        if (touched.has(b.id) && (!b.asiDose1 || !b.asiDose2)) {
+          const vb = {
+            ...b,
+            asiDose1: true,
+            asiDose2: true,
+            asiDose1Date: b.asiDose1Date || '2026-11-12',
+            asiDose2Date: b.asiDose2Date || '2026-11-24'
+          }
+          vaccinatedBirds.push(vb)
+          return vb
+        }
+        return b
+      })
     }
 
-    apply({ ...cur, pairings })
+    apply({ ...cur, pairings, birds: updatedBirdsList })
     await api.pairingPut(record)
+    for (const vb of vaccinatedBirds) {
+      await api.birdPut(vb)
+    }
 
     const male = cur.birds.find(b => b.id === record.maleId)
     const female = cur.birds.find(b => b.id === record.femaleId)
@@ -428,21 +585,131 @@ const upsertPairing = useCallback(async (p) => {
 
   const upsertBird = useCallback(async (bird) => {
     const now = new Date().toISOString()
-    const record = { ...bird, id: bird.id || uid(), updatedAt: now, createdAt: bird.createdAt || now }
     const cur = dbRef.current
-    const previous = cur.birds.find(b => b.id === record.id)
+    const previous = cur.birds.find(b => b.id === bird.id)
     const exists = Boolean(previous)
+    // Yeni eklenen kuş/yavru yeni mevcudiyet kontrolü yapılmış olarak başlar
+    const checkedAt = previous
+      ? (bird.checkedAt !== undefined ? bird.checkedAt : previous.checkedAt)
+      : (bird.checkedAt || now)
+
+    const record = {
+      ...(previous || {}),
+      ...bird,
+      id: bird.id || previous?.id || uid(),
+      checkedAt,
+      updatedAt: now,
+      createdAt: bird.createdAt || previous?.createdAt || now
+    }
+
+    // KAÇTI MANTIĞI (3 Günlük Geri Dönüş Bekleme Süresi - Grace Period):
+    if (record.status === 'kacti') {
+      if (!record.kactiAt) {
+        record.kactiAt = previous?.kactiAt || now
+      }
+      if (!record.prevStatus) {
+        record.prevStatus = (previous?.status && previous.status !== 'kacti') ? previous.status : 'damizlik'
+      }
+    } else {
+      // Kuş kaçtı durumundan çıkarıldıysa kaçtı kayıtlarını temizle
+      if (record.kactiAt || record.prevStatus || record.kactiDefinitive) {
+        record.kactiAt = null
+        record.prevStatus = null
+        record.kactiDefinitive = false
+      }
+    }
+
+    // KESİN KURAL: Damızlık ya da mevcutta eşi olan tüm kuşlar 2 doz aşılandı olarak işaretlenir.
+    // Yavru durumlu kuşların aşılarını kullanıcı kendisi ayarlar.
+    const isMatedBird = cur.pairings.some(p => !isFormer(p) && (p.maleId === record.id || p.femaleId === record.id))
+    if (record.status === 'damizlik' || isMatedBird) {
+      record.asiDose1 = true
+      record.asiDose2 = true
+      record.asiDose1Date = record.asiDose1Date || '2026-11-12'
+      record.asiDose2Date = record.asiDose2Date || '2026-11-24'
+    }
+
+    // Kuşun kümesini tespit et
+    const coopOptions = (coops && coops.length ? coops : (cur.settings?.coops || []))
+    const currentBirdCoopId = resolveBirdCoopId(record, coopOptions)
+    const birdCoop = coopOptions.find(c => c.id === currentBirdCoopId)
+    const isCifthane = isCifthaneCoop(birdCoop)
+
+    // YUVANIN/ÇİFTHANENİN KORUNMASI:
+    // Aşı, durum veya basit profil güncellemelerinde kuşun mevcut yuvası/çifthanesi ASLA silinemez!
+    // Yuvalık alanları yalnızca kullanıcı kuşu FARKLI BİR KÜMESE TAŞIDIĞINDA temizlenir:
+    const coopChanged = Boolean(previous && previous.coopId && record.coopId && previous.coopId !== record.coopId)
+    if (coopChanged) {
+      if (isCifthane) {
+        record.nestNo = ''
+        record.nestNo2 = ''
+      } else {
+        record.cifthaneNo = ''
+      }
+    } else {
+      // Kümes değişmediyse önceki yuva/çifthane değerleri varsa korunur
+      if (!record.cifthaneNo && previous?.cifthaneNo) record.cifthaneNo = previous.cifthaneNo
+      if (!record.nestNo && previous?.nestNo) record.nestNo = previous.nestNo
+      if (!record.nestNo2 && previous?.nestNo2) record.nestNo2 = previous.nestNo2
+    }
+
+    // Çifthane ve Yuvalık alanlarının kümes tipine göre kesin ayrımı:
+    if (coopOptions.some(c => isCifthaneCoop(c))) {
+      if (isCifthane) {
+        record.nestNo = ''
+        record.nestNo2 = ''
+      } else {
+        record.cifthaneNo = ''
+      }
+    }
+
+    // Çifthane kümesindeki yavrunun başka kümesteki çifthanesiz bir kuşla çakışan bakıcı bağını önle
+    if (record.status === 'yavru' && record.fosterParentId) {
+      const fp = cur.birds.find(x => x.id === record.fosterParentId)
+      if (fp && isConflictingCrossCoopFoster(record, fp, coopOptions)) {
+        record.fosterParentId = ''
+        if (/ALTINDA\s*YAVRU/i.test(record.name || '')) record.name = ''
+      }
+    }
+
+    // Aile yuvalık / çifthane senkronizasyonu:
+    let familyUpdated = []
+    if (isCifthane) {
+      // Çifthane kümesinde: Kuşa cifthaneNo atandığında hazırda eşi ve yavruları da aynı çifthaneye bağlanır!
+      const cifthaneChanged = (!previous && record.cifthaneNo) ||
+        (previous && previous.cifthaneNo !== record.cifthaneNo)
+
+      if (cifthaneChanged && record.cifthaneNo) {
+        familyUpdated = getAffectedFamilyBirdsForNest(record, cur)
+      }
+    } else {
+      // Diğer kümeslerde: Kuşa nestNo / nestNo2 atandığında eş ve yavrular taşınır
+      const nestChanged = (!previous && (record.nestNo || record.nestNo2)) ||
+        (previous && (previous.nestNo !== record.nestNo || previous.nestNo2 !== record.nestNo2))
+
+      if (nestChanged && (record.nestNo || record.nestNo2)) {
+        familyUpdated = getAffectedFamilyBirdsForNest(record, cur)
+      }
+    }
+
     const birds = exists
-      ? cur.birds.map(b => (b.id === record.id ? record : b))
-      : [...cur.birds, record]
+      ? cur.birds.map(b => (b.id === record.id ? record : (familyUpdated.find(f => f.id === b.id) || b)))
+      : [...cur.birds.map(b => familyUpdated.find(f => f.id === b.id) || b), record]
+
     apply({ ...cur, birds })
     await api.birdPut(record)
+    for (const fb of familyUpdated) {
+      await api.birdPut(fb)
+    }
 
-    // Kümes değiştirildiyse aktif görünümü de yeni kümese taşı. Böylece
-    // kuş kaydedildikten sonra listede "kaybolmuş" gibi görünmez.
-    if (activeCoopId && record.coopId && record.coopId !== activeCoopId) {
-      setActiveCoopId(record.coopId)
-      try { localStorage.setItem('guvercin:active_coop', record.coopId) } catch {}
+    if (familyUpdated.length > 0) {
+      const mateCount = familyUpdated.filter(f => f.status !== 'yavru').length
+      const chickCount = familyUpdated.filter(f => f.status === 'yavru').length
+      const parts = []
+      if (mateCount) parts.push('eşi')
+      if (chickCount) parts.push(`${chickCount} yavrusu`)
+      const nestLabel = record.cifthaneNo ? `Çifthane #${record.cifthaneNo}` : (record.nestNo ? `Yuva #${record.nestNo}` : `2. Yuva #${record.nestNo2}`)
+      notify(`🏠 ${nestLabel}: ${parts.join(' ve ')} da taşındı`)
     }
 
     if (!exists) {
@@ -459,6 +726,17 @@ const upsertPairing = useCallback(async (p) => {
         detail: record.name || record.cinsi || `${SEX[record.sex] || ''} ${statusLabel(record.status)}`,
         birdId: record.id
       })
+    }
+
+    // KURAL: Eğer kaydedilen kuş satıldı, kaçtı veya öldü olarak işaretlendiyse (isGone),
+    // aktif olan tüm çiftleşmeleri otomatik olarak 'eski' eş konumuna geçer!
+    if (isGone(record)) {
+      const activePairs = cur.pairings.filter(p => !isFormer(p) && (p.maleId === record.id || p.femaleId === record.id))
+      for (const p of activePairs) {
+        await upsertPairing({ ...p, durum: 'eski' })
+      }
+    } else if (record.status === 'kacti' && previous?.status !== 'kacti') {
+      notify('🕊️ Kuş KAÇTI olarak işaretlendi. 3 gün boyunca eş bağı ve yuvası korunur, tek tıkla geri alabilirsiniz.')
     }
 
     // Yavru "Yeni Kuş" ekranından baba/ana seçilerek girildiğinde, o
@@ -480,15 +758,46 @@ const upsertPairing = useCallback(async (p) => {
       }
     }
     return record
-  }, [apply, upsertPairing, activeCoopId])
+  }, [apply, upsertPairing, activeCoopId, notify])
+
+  const handleBirdReturned = useCallback(async (birdId) => {
+    const cur = dbRef.current
+    const bird = cur.birds.find(b => b.id === birdId)
+    if (!bird) return
+    const targetStatus = bird.prevStatus || 'damizlik'
+    await upsertBird({
+      ...bird,
+      status: targetStatus,
+      kactiAt: null,
+      prevStatus: null,
+      kactiDefinitive: false
+    })
+    notify(`✅ ${ringOf(bird)} yuvaya geri döndü! Eş bağı ve durumu (${statusLabel(targetStatus)}) aynen korundu.`)
+  }, [upsertBird, notify])
+
+  const handleBirdDefinitiveKacti = useCallback(async (birdId) => {
+    const cur = dbRef.current
+    const bird = cur.birds.find(b => b.id === birdId)
+    if (!bird) return
+    await upsertBird({
+      ...bird,
+      kactiDefinitive: true
+    })
+    notify(`🕊️ ${ringOf(bird)} kesin kaçtı olarak işaretlendi ve kayıtlardan düşürüldü.`)
+  }, [upsertBird, notify])
 
   const removeBird = useCallback(async (id) => {
     const cur = dbRef.current
     const target = cur.birds.find(b => b.id === id)
-    // Silinen kuşun çocuklarındaki baba/ana bağı boşalır; soy kaydı kaybolmasın.
+    // Silinen kuşun çocuklarındaki baba/ana ve bakıcı bağı boşalır; soy kaydı kaybolmasın.
     const affected = cur.birds
-      .filter(b => b.sireId === id || b.damId === id)
-      .map(b => ({ ...b, sireId: b.sireId === id ? '' : b.sireId, damId: b.damId === id ? '' : b.damId }))
+      .filter(b => b.sireId === id || b.damId === id || b.fosterParentId === id)
+      .map(b => ({
+        ...b,
+        sireId: b.sireId === id ? '' : b.sireId,
+        damId: b.damId === id ? '' : b.damId,
+        fosterParentId: b.fosterParentId === id ? '' : b.fosterParentId
+      }))
     const dropPairings = cur.pairings.filter(p => p.maleId === id || p.femaleId === id)
     const keepPairings = cur.pairings
       .filter(p => p.maleId !== id && p.femaleId !== id)
@@ -586,6 +895,87 @@ const upsertPairing = useCallback(async (p) => {
     await api.settingsPut(settings)
   }, [apply])
 
+  const handleRenameKlips = useCallback(async (oldCode, newCode) => {
+    const cur = dbRef.current
+    const sourceCode = trUpper(String(oldCode || '').trim())
+    const targetCode = newCode ? trUpper(String(newCode).trim()) : ''
+    if (!sourceCode) return
+
+    // 1. Kuşları güncelle
+    const updatedBirds = []
+    const nextBirds = (cur.birds || []).map(b => {
+      let changed = false
+      const copy = { ...b }
+      if (trUpper(b.code || '') === sourceCode) {
+        copy.code = targetCode
+        changed = true
+      }
+      if (trUpper(b.leftCode || '') === sourceCode) {
+        copy.leftCode = targetCode
+        changed = true
+      }
+      if (trUpper(b.rightCode || '') === sourceCode) {
+        copy.rightCode = targetCode
+        changed = true
+      }
+      if (changed) {
+        copy.updatedAt = new Date().toISOString()
+        updatedBirds.push(copy)
+        return copy
+      }
+      return b
+    })
+
+    // 2. Ayarları güncelle
+    const cleanList = (list) => (list || []).filter(c => trUpper(c) !== sourceCode)
+    let nextSingle = cleanList(cur.settings?.singleCodes)
+    let nextDual = cleanList(cur.settings?.dualCodes)
+    let nextCodes = cleanList(cur.settings?.codes)
+    let nextRight = cleanList(cur.settings?.rightCodes)
+    let nextLeft = cleanList(cur.settings?.leftCodes)
+
+    if (targetCode) {
+      if (isDualCode(targetCode)) {
+        if (!nextDual.some(c => trUpper(c) === targetCode)) nextDual.push(targetCode)
+      } else {
+        if (!nextSingle.some(c => trUpper(c) === targetCode)) nextSingle.push(targetCode)
+      }
+      if (!nextCodes.some(c => trUpper(c) === targetCode)) nextCodes.push(targetCode)
+      if (!nextRight.some(c => trUpper(c) === targetCode)) nextRight.push(targetCode)
+      if (!nextLeft.some(c => trUpper(c) === targetCode)) nextLeft.push(targetCode)
+    }
+
+    const nextCodeColors = { ...(cur.settings?.codeColors || {}) }
+    if (nextCodeColors[oldCode] || nextCodeColors[sourceCode]) {
+      const col = nextCodeColors[oldCode] || nextCodeColors[sourceCode]
+      delete nextCodeColors[oldCode]
+      delete nextCodeColors[sourceCode]
+      if (targetCode) nextCodeColors[targetCode] = col
+    }
+
+    const nextSettings = {
+      ...cur.settings,
+      singleCodes: sortTr(nextSingle),
+      dualCodes: sortTr(nextDual),
+      codes: sortTr(nextCodes),
+      rightCodes: sortTr(nextRight),
+      leftCodes: sortTr(nextLeft),
+      codeColors: nextCodeColors
+    }
+
+    apply({ ...cur, birds: nextBirds, settings: nextSettings })
+    await api.settingsPut(nextSettings)
+    for (const b of updatedBirds) {
+      await api.birdPut(b)
+    }
+
+    if (targetCode) {
+      notify(`🏷️ "${sourceCode}" klipsi "${targetCode}" olarak güncellendi (${updatedBirds.length} kuşta).`)
+    } else {
+      notify(`🗑️ "${sourceCode}" klipsi silindi (${updatedBirds.length} kuştan kaldırıldı).`)
+    }
+  }, [apply, notify])
+
   const changeCoop = useCallback((id) => {
     const next = id || ALL_COOPS
     setActiveCoopId(next)
@@ -636,46 +1026,19 @@ const upsertPairing = useCallback(async (p) => {
   const setRightCodes = useCallback(async (codes) => {
     const cur = dbRef.current
     const sorted = sortTr(codes)
-    const singleCodes = sorted.filter(c => !isDualCode(c))
-    const dualCodes = sorted.filter(c => isDualCode(c))
-    return saveSettings({
-      ...cur.settings,
-      rightCodes: sorted,
-      leftCodes: sorted,
-      codes: sorted,
-      singleCodes,
-      dualCodes
-    })
+    return saveSettings({ ...cur.settings, rightCodes: sorted, leftCodes: sorted, codes: sorted })
   }, [saveSettings])
 
   const setLeftCodes = useCallback(async (codes) => {
     const cur = dbRef.current
     const sorted = sortTr(codes)
-    const singleCodes = sorted.filter(c => !isDualCode(c))
-    const dualCodes = sorted.filter(c => isDualCode(c))
-    return saveSettings({
-      ...cur.settings,
-      rightCodes: sorted,
-      leftCodes: sorted,
-      codes: sorted,
-      singleCodes,
-      dualCodes
-    })
+    return saveSettings({ ...cur.settings, rightCodes: sorted, leftCodes: sorted, codes: sorted })
   }, [saveSettings])
 
   const setCodes = useCallback(async (codes) => {
     const cur = dbRef.current
     const sorted = sortTr(codes)
-    const singleCodes = sorted.filter(c => !isDualCode(c))
-    const dualCodes = sorted.filter(c => isDualCode(c))
-    return saveSettings({
-      ...cur.settings,
-      rightCodes: sorted,
-      leftCodes: sorted,
-      codes: sorted,
-      singleCodes,
-      dualCodes
-    })
+    return saveSettings({ ...cur.settings, rightCodes: sorted, leftCodes: sorted, codes: sorted })
   }, [saveSettings])
 
   // Cins listesi KÜMES BAZINDADIR: her kümesin cinsleri kendi altında
@@ -1032,11 +1395,11 @@ const upsertPairing = useCallback(async (p) => {
             className="brand-wrap"
             onClick={() => setShowVersionModal(true)}
             style={{ cursor: 'pointer' }}
-            title="Sürüm Bilgisi ve Geliştirme Geçmişi"
+            title={`Sürüm Bilgisi ve Geliştirme Geçmişi (v${APP_VERSION})`}
           >
             <span className="brand-icon">🕊️</span>
             <span className="brand">{dispTr('GÜVERCİN SOY TAKİP')}</span>
-            <span className="brand-pill">{dispTr('BETA')}</span>
+            <span className="brand-pill">v{APP_VERSION}</span>
           </div>
           <div className="brand-actions">
             {auth.email && (
@@ -1074,6 +1437,7 @@ const upsertPairing = useCallback(async (p) => {
               {activeSickCount > 0 && <span className="tab-badge-pill">{activeSickCount}</span>}
             </button>
             <button className={view === 'medications' ? 'on' : ''} onClick={() => { setView('medications'); closeBird() }}>{dispTr('İlaçlar & Aşılar')}</button>
+            <button className={view === 'coop3d' ? 'on' : ''} onClick={() => { setView('coop3d'); closeBird() }}>{dispTr('Kümes 3D')}</button>
             <button className={view === 'backup' ? 'on' : ''} onClick={() => { setView('backup'); closeBird() }}>{dispTr('Yedekleme / Ayarlar')}</button>
           </nav>
         </div>
@@ -1081,7 +1445,16 @@ const upsertPairing = useCallback(async (p) => {
 
       <div className={'body view-' + view}>
         {view === 'list' && !openId && (
-          <BirdList db={viewDb} allDb={db} stats={stats} activeCoop={activeCoop} onOpen={openBird} onNew={(initial = {}) => setEditing({ coopId: activeCoop?.id || coops[0]?.id || '', ...initial })} />
+          <BirdList
+            db={viewDb}
+            allDb={db}
+            stats={stats}
+            activeCoop={activeCoop}
+            onOpen={openBird}
+            onNew={(initial = {}) => setEditing({ coopId: activeCoop?.id || coops[0]?.id || '', ...initial })}
+            onBirdReturned={handleBirdReturned}
+            onBirdDefinitiveKacti={handleBirdDefinitiveKacti}
+          />
         )}
 
         {view === 'list' && openId && (
@@ -1100,6 +1473,8 @@ const upsertPairing = useCallback(async (p) => {
             onRemovePairing={removePairing}
             onUpsertTreatment={upsertTreatment}
             onRemoveTreatment={removeTreatment}
+            onBirdReturned={handleBirdReturned}
+            onBirdDefinitiveKacti={handleBirdDefinitiveKacti}
             onEdit={b => setEditing(b)}
             onDelete={async id => {
               closeBird()
@@ -1179,6 +1554,7 @@ const upsertPairing = useCallback(async (p) => {
             account={auth}
             activeCoopId={activeCoopId || ALL_COOPS}
             onSaveSettings={saveSettings}
+            onRenameKlips={handleRenameKlips}
             onNotify={notify}
             onSignOut={() => setShowLogoutModal(true)}
             onOpenActivityLog={() => setShowActivityLog(true)}
@@ -1186,6 +1562,15 @@ const upsertPairing = useCallback(async (p) => {
             onResetLoftChecks={resetAllLoftChecks}
             onOpenUpdate={upd => setPendingUpdate(upd)}
             onDeleteCoop={deleteCoop}
+          />
+        )}
+
+        {view === 'coop3d' && (
+          <Coop3DPlanner
+            db={db}
+            coops={coops}
+            onSaveSettings={saveSettings}
+            onNotify={notify}
           />
         )}
       </div>
@@ -1201,10 +1586,55 @@ const upsertPairing = useCallback(async (p) => {
           onCodesChange={setCodes}
           onCinsiChange={setCinsi}
           onCancel={() => setEditing(null)}
-          onSave={async (b, mateId) => {
+          onSave={async (b, mateId, opts = {}) => {
+            const previous = dbRef.current.birds.find(x => x.id === b.id)
             const saved = await upsertBird(b)
             setEditing(null)
             notify('Kaydedildi: ' + (b.name || ringOf(saved)))
+
+            // Eğer kümes değiştiyse ve "Ailesi de taşınsın" seçiliyse
+            if (opts?.moveFamilyWithCoop && previous && previous.coopId !== saved.coopId) {
+              const cur = dbRef.current
+              const mId = currentMateIdOf(cur.pairings, saved)
+              const mate = mId ? cur.birds.find(x => x.id === mId) : null
+              const isTargetCifthane = isCifthaneCoop((coops && coops.length ? coops : (cur.settings?.coops || [])).find(c => c.id === saved.coopId))
+
+              if (mate) {
+                await upsertBird({
+                  ...mate,
+                  coopId: saved.coopId,
+                  ...(isTargetCifthane && saved.cifthaneNo ? { cifthaneNo: saved.cifthaneNo } : {}),
+                  ...(!isTargetCifthane ? { cifthaneNo: '' } : {})
+                })
+              }
+              // Yavruları taşı
+              const chicks = cur.birds.filter(ch => {
+                if (ch.id === saved.id || ch.id === mId) return false
+                if (isGone(ch)) return false
+                if (ch.status !== 'yavru') return false
+                if (ch.coopId !== previous.coopId) return false
+                const isCoupleChick = mId
+                  ? ((ch.sireId === saved.id && ch.damId === mId) || (ch.damId === saved.id && ch.sireId === mId))
+                  : (ch.sireId === saved.id || ch.damId === saved.id)
+                const isFoster = (ch.fosterParentId === saved.id || (mId && ch.fosterParentId === mId))
+                if (isCoupleChick && ch.fosterParentId && ch.fosterParentId !== saved.id && ch.fosterParentId !== mId) return false
+                return isCoupleChick || isFoster
+              })
+              for (const ch of chicks) {
+                await upsertBird({
+                  ...ch,
+                  coopId: saved.coopId,
+                  ...(isTargetCifthane && saved.cifthaneNo ? { cifthaneNo: saved.cifthaneNo } : {}),
+                  ...(!isTargetCifthane ? { cifthaneNo: '' } : {})
+                })
+              }
+              if (mate || chicks.length > 0) {
+                const parts = []
+                if (mate) parts.push('eşi')
+                if (chicks.length) parts.push(`${chicks.length} yavrusu`)
+                notify(`✅ Kuşla birlikte ${parts.join(' ve ')} da yeni kümese taşındı!`)
+              }
+            }
 
             if (mateId) {
               const mate = dbRef.current.birds.find(x => x.id === mateId)
@@ -1227,6 +1657,20 @@ const upsertPairing = useCallback(async (p) => {
                     durum: 'simdi'
                   })
                   notify('Eş bağlandı: ' + ringOf(mate))
+                }
+
+                // Yalnızca Çifthane DIŞINDAKİ kümeslerde: Kuşa yuvalık no atandıysa yeni eşi de bu yuvaya senkronize et
+                const activeCoopObj = (coops && coops.length ? coops : (dbRef.current.settings?.coops || [])).find(c => c.id === saved.coopId)
+                if (!isCifthaneCoop(activeCoopObj) && (saved.nestNo || saved.nestNo2)) {
+                  const mateNest = String(mate.nestNo || '').trim()
+                  const mateNest2 = String(mate.nestNo2 || '').trim()
+                  if ((saved.nestNo && mateNest !== saved.nestNo) || (saved.nestNo2 && mateNest2 !== saved.nestNo2)) {
+                    await upsertBird({
+                      ...mate,
+                      ...(saved.nestNo ? { nestNo: saved.nestNo } : {}),
+                      ...(saved.nestNo2 ? { nestNo2: saved.nestNo2 } : {})
+                    })
+                  }
                 }
               }
             }
@@ -1271,6 +1715,10 @@ const upsertPairing = useCallback(async (p) => {
         <button className={view === 'medications' ? 'on' : ''} onClick={() => { setView('medications'); closeBird() }}>
           <span className="bnav-icon">💊</span>
           <span className="bnav-label">{dispTr('İlaç & Aşı')}</span>
+        </button>
+        <button className={view === 'coop3d' ? 'on' : ''} onClick={() => { setView('coop3d'); closeBird() }}>
+          <span className="bnav-icon">📐</span>
+          <span className="bnav-label">{dispTr('Kümes 3D')}</span>
         </button>
         <button className={view === 'backup' ? 'on' : ''} onClick={() => { setView('backup'); closeBird() }}>
           <span className="bnav-icon">⚙️</span>

@@ -11,7 +11,7 @@ import {
   ALL_COOPS, DEFAULT_COOP_ID, DEFAULT_COOP_NAME,
   birdCoopId, birdInCoop, coopById, coopCinsiList, coopList, coopMatingBreakdown, coopStats,
   fallbackCoopId, findCoopRingDuplicate, nextCoopName, normalizeCoops,
-  resolveBirdCoopId, scopeDb, withCoopCinsi
+  resolveBirdCoopId, scopeDb, withCoopCinsi, isCifthaneCoop
 } from '../src/coops.js'
 
 let pass = 0
@@ -409,6 +409,14 @@ console.log('\n12) Klips tekilliği kümes bazında')
   )
   check('sağ ayak ve Türkçe harf eşleşmesi',
     hitRight && hitRight.dup.id === 'a2' && hitRight.foot === 'right')
+
+  // Saya dışı ırklar (Tip, Bango, Mısri vb.) hem Damızlık hem Uçan Saya kümesinde serbesttir
+  check('Saya olmayan cins (Mısri) Sayalarla aynı klipsi alabilir (Damızlık)',
+    findCoopRingDuplicate(db, { ...base, cinsi: 'MISRİ', coopId: 'coop_a' }, db.settings.coops) === null)
+  check('Saya olmayan cins (Tip) Sayalarla aynı klipsi alabilir (Uçan Saya)',
+    findCoopRingDuplicate(db, { ...base, cinsi: 'TİP', coopId: 'coop_b' }, db.settings.coops) === null)
+  check('Saya olmayan cins (Bango) serbestçe klips alabilir',
+    findCoopRingDuplicate(db, { ...base, cinsi: 'BANGO', coopId: 'coop_a' }, db.settings.coops) === null)
 }
 
 console.log('\n13) Ortak yavrular — kümes değişse de ebeveyn bağı korunur')
@@ -446,6 +454,40 @@ console.log('\n13) Ortak yavrular — kümes değişse de ebeveyn bağı korunur
   check('çiftleşme kaydı başka kümedeki yavruyu korur', kidIds.has('chick'))
   check('eşli kuş ayrıntısı yavruyu çiftle birlikte sayar',
     coopMatingBreakdown(db, 'coop_a').samePairs.length === 1)
+}
+
+console.log('\n20) Çifthane kümesi doğrulama ve tanıma kuralları (isCifthaneCoop)')
+{
+  // Büyük / küçük / Türkçe harf kombinasyonları
+  check('Büyük Türkçe: { name: "ÇİFTHANE" }', isCifthaneCoop({ name: 'ÇİFTHANE' }) === true)
+  check('Küçük Türkçe: { name: "çifthane" }', isCifthaneCoop({ name: 'çifthane' }) === true)
+  check('ASCII Büyük: { name: "CIFTHANE" }', isCifthaneCoop({ name: 'CIFTHANE' }) === true)
+  check('ASCII Küçük: { name: "cifthane" }', isCifthaneCoop({ name: 'cifthane' }) === true)
+  check('İlk harf büyük: { name: "Çifthane" }', isCifthaneCoop({ name: 'Çifthane' }) === true)
+  check('Kelime içinde: { name: "1. ÇİFTHANE KÜMESİ" }', isCifthaneCoop({ name: '1. ÇİFTHANE KÜMESİ' }) === true)
+  check('Kelime içinde küçük: { name: "çifthane bölmesi" }', isCifthaneCoop({ name: 'çifthane bölmesi' }) === true)
+
+  // Kimlik veya bayrak ile tanımlananlar
+  check('Kimlik ile: { id: "coop_cifthane" }', isCifthaneCoop({ id: 'coop_cifthane' }) === true)
+  check('Bayrak ile: { isCifthane: true }', isCifthaneCoop({ isCifthane: true }) === true)
+  check('Tip ile: { type: "cifthane" }', isCifthaneCoop({ type: 'cifthane' }) === true)
+
+  // Düz string girdiler
+  check('Düz string büyük: "ÇİFTHANE"', isCifthaneCoop('ÇİFTHANE') === true)
+  check('Düz string küçük: "çifthane"', isCifthaneCoop('çifthane') === true)
+  check('Düz string ASCII: "cifthane"', isCifthaneCoop('cifthane') === true)
+
+  // Çifthane OLMAYAN diğer kümesler (false dönmeli)
+  check('Damızlık kümesi false: { name: "DAMIZLIK" }', isCifthaneCoop({ name: 'DAMIZLIK' }) === false)
+  check('Uçan saya kümesi false: { name: "UÇAN SAYA" }', isCifthaneCoop({ name: 'UÇAN SAYA' }) === false)
+  check('Tahta kümes false: { name: "TAHTA KÜMES" }', isCifthaneCoop({ name: 'TAHTA KÜMES' }) === false)
+  check('Düz string DAMIZLIK false', isCifthaneCoop('DAMIZLIK') === false)
+
+  // Boş ve geçersiz değerler (güvenli false dönmeli, çökmemeli)
+  check('Boş string false', isCifthaneCoop('') === false)
+  check('null false', isCifthaneCoop(null) === false)
+  check('undefined false', isCifthaneCoop(undefined) === false)
+  check('Boş nesne false', isCifthaneCoop({}) === false)
 }
 
 console.log(`\n${'='.repeat(40)}`)

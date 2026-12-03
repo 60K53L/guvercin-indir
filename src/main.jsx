@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import App from './App.jsx'
+import ErrorBoundary from './ErrorBoundary.jsx'
 import setupPlatform from './platform.js'
 import { installThemes } from './themes.js'
 import './styles.css'
@@ -23,5 +24,9 @@ if (import.meta.env.VITE_WEB === '1' && 'serviceWorker' in navigator) {
 setupPlatform().then(async () => {
   const { createApi } = await import('./api.js')
   window.api = createApi(window.host)
-  createRoot(document.getElementById('root')).render(<App />)
+  createRoot(document.getElementById('root')).render(
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  )
 })

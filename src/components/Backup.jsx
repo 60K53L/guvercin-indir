@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from 'react'
-import { sortTr, trUpper, isFormer, isGone, ringColor, isDualCode, findDuplicateDualCodesInList, DEFAULT_MED_CATEGORIES, dispTr, extractAllRingCodes } from '../lib.js'
+import { sortTr, trUpper, trSearch, isFormer, isGone, ringColor, isDualCode, canonicalDualKey, findDuplicateDualCodesInList, DEFAULT_MED_CATEGORIES, dispTr } from '../lib.js'
 import Ring from './Ring.jsx'
 import { THEMES, DEFAULT_THEME, previewTheme } from '../themes.js'
 import {
@@ -9,22 +9,44 @@ import {
 } from '../notifications.js'
 import { ENABLE_LOFT_CHECK } from './LoftCheck.jsx'
 import CoopsSettings from './CoopsSettings.jsx'
-import { coopCinsiList, coopList, sortCinsi } from '../coops.js'
+import { coopCinsiList, coopList, sortCinsi, areCodesInDifferentCoops } from '../coops.js'
 import { getCurrentVersionInfo, checkForUpdate } from '../updater.js'
 
-export default function Backup({ db, account, activeCoopId, onSaveSettings, onNotify, onSignOut, onOpenActivityLog, activitiesCount = 0, onResetLoftChecks, onOpenUpdate, onDeleteCoop }) {
+export default function Backup({ db, account, activeCoopId, onSaveSettings, onRenameKlips, onNotify, onSignOut, onOpenActivityLog, activitiesCount = 0, onResetLoftChecks, onOpenUpdate, onDeleteCoop }) {
   const getInitialSingleCodes = () => {
-    return extractAllRingCodes(db).singleCodes.join(', ')
+    if (db.settings?.singleCodes && Array.isArray(db.settings.singleCodes)) {
+      return db.settings.singleCodes.join(', ')
+    }
+    const all = sortTr([...new Set([...(db.settings?.rightCodes || []), ...(db.settings?.leftCodes || []), ...(db.settings?.codes || [])])])
+    return all.filter(c => !isDualCode(c)).join(', ')
   }
 
   const getInitialDualCodes = () => {
-    return extractAllRingCodes(db).dualCodes.join(', ')
+    let list = []
+    if (db.settings?.dualCodes && Array.isArray(db.settings.dualCodes)) {
+      list = [...db.settings.dualCodes]
+    } else {
+      const all = sortTr([...new Set([...(db.settings?.rightCodes || []), ...(db.settings?.leftCodes || []), ...(db.settings?.codes || [])])])
+      list = all.filter(c => isDualCode(c))
+    }
+    if (!list.some(c => trSearch(c) === trSearch('KIRMIZI-SARI-SİYAH KLİPS') || trSearch(c) === trSearch('KIRMIZI-SARI-SIYAH KLİPS'))) {
+      list.push('KIRMIZI-SARI-SİYAH KLİPS')
+    }
+    return sortTr(list).join(', ')
   }
 
   const [singleCodes, setSingleCodes] = useState(getInitialSingleCodes)
   const [dualCodes, setDualCodes] = useState(getInitialDualCodes)
   const [showSingleCodes, setShowSingleCodes] = useState(false)
   const [showDualCodes, setShowDualCodes] = useState(false)
+  const [newSingleCodeInput, setNewSingleCodeInput] = useState('')
+  const [newDualCodeInput, setNewDualCodeInput] = useState('')
+  const [showSingleBulkText, setShowSingleBulkText] = useState(false)
+  const [showDualBulkText, setShowDualBulkText] = useState(false)
+  const [showSuggestions, setShowSuggestions] = useState(false)
+  const [suggestionSearch, setSuggestionSearch] = useState('')
+  const [singleFilterUsage, setSingleFilterUsage] = useState('all') // 'all' | 'used' | 'unused'
+  const [dualFilterUsage, setDualFilterUsage] = useState('all') // 'all' | 'used' | 'unused'
   const [codeColors, setCodeColors] = useState(db.settings.codeColors || {})
   const [coopCinsiText, setCoopCinsiText] = useState(() => {
     const map = {}
@@ -110,22 +132,27 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
     api.userDataPath().then(r => r.ok && setDataPath(r.data))
   }, [])
 
-  const dbCodes = useMemo(() => extractAllRingCodes(db), [
-    db.settings?.singleCodes,
-    db.settings?.dualCodes,
-    db.settings?.codes,
-    db.settings?.rightCodes,
-    db.settings?.leftCodes,
-    db.birds
-  ])
-
   const dbSingleCodes = useMemo(() => {
-    return dbCodes.singleCodes.join(', ')
-  }, [dbCodes])
+    if (db.settings?.singleCodes && Array.isArray(db.settings.singleCodes)) {
+      return db.settings.singleCodes.join(', ')
+    }
+    const all = sortTr([...new Set([...(db.settings?.rightCodes || []), ...(db.settings?.leftCodes || []), ...(db.settings?.codes || [])])])
+    return all.filter(c => !isDualCode(c)).join(', ')
+  }, [db.settings?.singleCodes, db.settings?.codes, db.settings?.rightCodes, db.settings?.leftCodes])
 
   const dbDualCodes = useMemo(() => {
-    return dbCodes.dualCodes.join(', ')
-  }, [dbCodes])
+    let list = []
+    if (db.settings?.dualCodes && Array.isArray(db.settings.dualCodes)) {
+      list = [...db.settings.dualCodes]
+    } else {
+      const all = sortTr([...new Set([...(db.settings?.rightCodes || []), ...(db.settings?.leftCodes || []), ...(db.settings?.codes || [])])])
+      list = all.filter(c => isDualCode(c))
+    }
+    if (!list.some(c => trSearch(c) === trSearch('KIRMIZI-SARI-SİYAH KLİPS') || trSearch(c) === trSearch('KIRMIZI-SARI-SIYAH KLİPS'))) {
+      list.push('KIRMIZI-SARI-SİYAH KLİPS')
+    }
+    return sortTr(list).join(', ')
+  }, [db.settings?.dualCodes, db.settings?.codes, db.settings?.rightCodes, db.settings?.leftCodes])
 
   const coopsForCinsi = useMemo(
     () => coopList(db),
@@ -183,8 +210,8 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
   }, [dualCodes])
 
   const dualDuplicates = useMemo(() => {
-    return findDuplicateDualCodesInList(parsedDualCodes)
-  }, [parsedDualCodes])
+    return findDuplicateDualCodesInList(parsedDualCodes, (c1, c2) => areCodesInDifferentCoops(c1, c2, db))
+  }, [parsedDualCodes, db])
 
   const allDistinctCodes = useMemo(() => {
     return sortTr([...new Set([...parsedSingleCodes, ...parsedDualCodes])])
@@ -198,8 +225,197 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
     return (db.birds || []).filter(b => !b.checkedAt).length
   }, [db.birds])
 
-  const renderColorCard = (code) => {
+  const birdKlipsCounts = useMemo(() => {
+    const counts = {}
+    for (const b of (db.birds || [])) {
+      // Bir kuşun sağ/sol ayağında ve ana code alanında aynı klips varsa kuşu sadece 1 kez say
+      const birdUniqueCodes = new Set(
+        [b.code, b.leftCode, b.rightCode]
+          .filter(Boolean)
+          .map(raw => trUpper(String(raw).trim()))
+          .filter(Boolean)
+      )
+      for (const c of birdUniqueCodes) {
+        counts[c] = (counts[c] || 0) + 1
+      }
+    }
+    return counts
+  }, [db.birds])
+
+  const orphanCodes = useMemo(() => {
+    const defined = new Set([
+      ...parsedSingleCodes.map(trUpper),
+      ...parsedDualCodes.map(trUpper)
+    ])
+    const orphans = []
+    for (const [code, count] of Object.entries(birdKlipsCounts)) {
+      if (!defined.has(code)) {
+        orphans.push({ code, count })
+      }
+    }
+    return sortTr(orphans, o => o.code)
+  }, [birdKlipsCounts, parsedSingleCodes, parsedDualCodes])
+
+  const singleInUseCount = useMemo(() => {
+    return parsedSingleCodes.filter(c => (birdKlipsCounts[trUpper(c)] || 0) > 0).length
+  }, [parsedSingleCodes, birdKlipsCounts])
+
+  const singleUnusedCount = parsedSingleCodes.length - singleInUseCount
+
+  const dualInUseCount = useMemo(() => {
+    return parsedDualCodes.filter(c => (birdKlipsCounts[trUpper(c)] || 0) > 0).length
+  }, [parsedDualCodes, birdKlipsCounts])
+
+  const dualUnusedCount = parsedDualCodes.length - dualInUseCount
+
+  const displayedSingleCodes = useMemo(() => {
+    if (singleFilterUsage === 'used') {
+      return parsedSingleCodes.filter(c => (birdKlipsCounts[trUpper(c)] || 0) > 0)
+    }
+    if (singleFilterUsage === 'unused') {
+      return parsedSingleCodes.filter(c => (birdKlipsCounts[trUpper(c)] || 0) === 0)
+    }
+    return parsedSingleCodes
+  }, [parsedSingleCodes, birdKlipsCounts, singleFilterUsage])
+
+  const displayedDualCodes = useMemo(() => {
+    if (dualFilterUsage === 'used') {
+      return parsedDualCodes.filter(c => (birdKlipsCounts[trUpper(c)] || 0) > 0)
+    }
+    if (dualFilterUsage === 'unused') {
+      return parsedDualCodes.filter(c => (birdKlipsCounts[trUpper(c)] || 0) === 0)
+    }
+    return parsedDualCodes
+  }, [parsedDualCodes, birdKlipsCounts, dualFilterUsage])
+
+  // Kullanıcının elindeki düz renklerden türetilen yeni çift renk kombinasyonları:
+  // Kural: Mevcut çift renkler ve ters kombinasyonları hariç, BEJ ve NEON YEŞİLİ hariç, sadece düz YEŞİL baz alınır.
+  const availableCombinations = useMemo(() => {
+    const cleanedColors = parsedSingleCodes
+      .map(code => trUpper(code).replace(/\b(KLİPS|KLIPS)\b/g, '').trim())
+      .filter(c => {
+        if (!c) return false
+        if (c === 'BEJ') return false
+        if (c.includes('NEON')) return false
+        return true
+      })
+    const uniqueBaseColors = sortTr([...new Set(cleanedColors)])
+    const existingKeys = new Set(
+      parsedDualCodes.map(code => canonicalDualKey(code)).filter(Boolean)
+    )
+    const results = []
+    for (let i = 0; i < uniqueBaseColors.length; i++) {
+      for (let j = i + 1; j < uniqueBaseColors.length; j++) {
+        const c1 = uniqueBaseColors[i]
+        const c2 = uniqueBaseColors[j]
+        const combName = `${c1}-${c2} KLİPS`
+        const key = canonicalDualKey(combName)
+        if (!existingKeys.has(key)) {
+          results.push(combName)
+        }
+      }
+    }
+    return sortTr(results)
+  }, [parsedSingleCodes, parsedDualCodes])
+
+  const filteredSuggestions = useMemo(() => {
+    const q = trUpper(suggestionSearch.trim())
+    if (!q) return availableCombinations
+    return availableCombinations.filter(c => trUpper(c).includes(q))
+  }, [availableCombinations, suggestionSearch])
+
+  const handleAddAllFilteredSuggestions = () => {
+    if (filteredSuggestions.length === 0) return
+    if (!window.confirm(dispTr(`Filtrelenen ${filteredSuggestions.length} adet yeni kombinasyonu çift renk klipsler listesine eklemek istiyor musunuz?`))) {
+      return
+    }
+    const nextList = sortTr([...new Set([...parsedDualCodes, ...filteredSuggestions])])
+    setDualCodes(nextList.join(', '))
+  }
+
+  const handleAddSingleCode = (raw) => {
+    const code = trUpper(String(raw !== undefined ? raw : newSingleCodeInput).trim())
+    if (!code) return
+    if (parsedSingleCodes.map(trUpper).includes(code)) {
+      alert(dispTr(`"${code}" zaten düz renkler listesinde mevcut!`))
+      return
+    }
+    const nextList = sortTr([...parsedSingleCodes, code])
+    setSingleCodes(nextList.join(', '))
+    setNewSingleCodeInput('')
+  }
+
+  const handleDeleteSingleCode = (code) => {
+    const count = birdKlipsCounts[trUpper(code)] || 0
+    if (count > 0) {
+      if (!window.confirm(dispTr(`"${code}" klipsi ${count} kuşta tanımlı!\n\nBu klipsi listeden silmek ve ${count} kuşun ayağından da kaldırmak istiyor musunuz?`))) {
+        return
+      }
+      onRenameKlips?.(code, '')
+    }
+    const nextList = parsedSingleCodes.filter(c => trUpper(c) !== trUpper(code))
+    setSingleCodes(nextList.join(', '))
+  }
+
+  const handleRenameSingleCode = (oldCode) => {
+    const newName = window.prompt(dispTr(`"${oldCode}" klipsi için yeni ad girin:`), oldCode)
+    if (!newName || !newName.trim() || trUpper(newName.trim()) === trUpper(oldCode)) return
+    const target = trUpper(newName.trim())
+    onRenameKlips?.(oldCode, target)
+    const nextList = parsedSingleCodes.map(c => trUpper(c) === trUpper(oldCode) ? target : c)
+    setSingleCodes(sortTr(nextList).join(', '))
+  }
+
+  const handleAddDualCode = (raw) => {
+    const code = trUpper(String(raw !== undefined ? raw : newDualCodeInput).trim())
+    if (!code) return
+    if (parsedDualCodes.map(trUpper).includes(code)) {
+      alert(dispTr(`"${code}" zaten çift renkler listesinde mevcut!`))
+      return
+    }
+    // Mükerrer / Ters kombinasyon denetimi:
+    const candKey = canonicalDualKey(code)
+    const existingMatch = parsedDualCodes.find(existing => {
+      if (canonicalDualKey(existing) === candKey) {
+        // Farklı kümesler kuralı: Eğer kuşlarda farklı kümeslere aitlerse izin ver!
+        if (areCodesInDifferentCoops(code, existing, db)) return false
+        return true
+      }
+      return false
+    })
+    if (existingMatch) {
+      alert(dispTr(`"${existingMatch}" zaten listede kayıtlı!\nAynı kümes için aynı renk kombinasyonu ("${code}") tekrar eklenemez.`))
+      return
+    }
+    const nextList = sortTr([...parsedDualCodes, code])
+    setDualCodes(nextList.join(', '))
+    setNewDualCodeInput('')
+  }
+
+  const handleDeleteDualCode = (code) => {
+    const count = birdKlipsCounts[trUpper(code)] || 0
+    if (count > 0) {
+      if (!window.confirm(dispTr(`"${code}" çift renk klipsi ${count} kuşta tanımlı!\n\nBu klipsi listeden silmek ve ${count} kuşun ayağından da kaldırmak istiyor musunuz?`))) {
+        return
+      }
+      onRenameKlips?.(code, '')
+    }
+    const nextList = parsedDualCodes.filter(c => trUpper(c) !== trUpper(code))
+    setDualCodes(nextList.join(', '))
+  }
+
+  const handleRenameDualCode = (oldCode) => {
+    const newName = window.prompt(dispTr(`"${oldCode}" çift renk klipsi için yeni ad girin:`), oldCode)
+    if (!newName || !newName.trim() || trUpper(newName.trim()) === trUpper(oldCode)) return
+    const target = trUpper(newName.trim())
+    onRenameKlips?.(oldCode, target)
+    const nextList = parsedDualCodes.map(c => trUpper(c) === trUpper(oldCode) ? target : c)
+    setDualCodes(sortTr(nextList).join(', '))
+  }
+
+  const renderColorCard = (code, type = 'single') => {
     const currentColor = codeColors[code] || ringColor(code) || '#38bdf8'
+    const count = birdKlipsCounts[trUpper(code)] || 0
     return (
       <div
         key={code}
@@ -207,14 +423,44 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '6px 10px',
+          padding: '6px 12px',
           background: 'var(--panel-2)',
           border: '1px solid var(--line)',
-          borderRadius: 8
+          borderRadius: 8,
+          gap: 8
         }}
       >
-        <Ring text={code} />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+          <Ring
+            text={code}
+            style={{
+              overflow: 'visible',
+              textOverflow: 'clip',
+              whiteSpace: 'nowrap',
+              maxWidth: 'none',
+              fontSize: 12.5,
+              padding: '3px 8px'
+            }}
+          />
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              padding: '2px 6px',
+              borderRadius: 4,
+              background: count > 0 ? 'rgba(56, 189, 248, 0.15)' : 'var(--panel-1)',
+              color: count > 0 ? 'var(--accent)' : 'var(--muted)',
+              border: '1px solid var(--line)',
+              whiteSpace: 'nowrap',
+              flexShrink: 0
+            }}
+            title={`${count} kuşta kayıtlı`}
+          >
+            {count > 0 ? `${count} kuş` : '0'}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           <input
             type="color"
             value={currentColor}
@@ -222,10 +468,10 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
               const next = { ...codeColors, [code]: e.target.value }
               setCodeColors(next)
             }}
-            title="Rengi değiştir"
+            title={dispTr('Rengi değiştir')}
             style={{
-              width: 32,
-              height: 28,
+              width: 28,
+              height: 24,
               padding: 0,
               border: '1px solid var(--line)',
               borderRadius: 4,
@@ -242,12 +488,30 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
                 delete next[code]
                 setCodeColors(next)
               }}
-              title="Varsayılan renge dön"
-              style={{ padding: '2px 6px', fontSize: 11 }}
+              title={dispTr('Varsayılan renge dön')}
+              style={{ padding: '2px 5px', fontSize: 11 }}
             >
               ↺
             </button>
           )}
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => type === 'single' ? handleRenameSingleCode(code) : handleRenameDualCode(code)}
+            title={dispTr('Yeniden Adlandır / Düzelt')}
+            style={{ padding: '2px 5px', fontSize: 11 }}
+          >
+            ✏️
+          </button>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => type === 'single' ? handleDeleteSingleCode(code) : handleDeleteDualCode(code)}
+            title={dispTr('Klipsi Sil')}
+            style={{ padding: '2px 5px', fontSize: 11, color: '#ef4444' }}
+          >
+            🗑️
+          </button>
         </div>
       </div>
     )
@@ -276,8 +540,12 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
   const handleSaveGeneral = () => {
     if (dualDuplicates.length > 0) {
       const first = dualDuplicates[0]
-      alert(`Çift renk klipslerde mükerrer kombinasyon var!\n"${first.existing}" ile "${first.current}" aynı renktir.\nLütfen birini silip tekrar kaydedin.`)
-      return
+      const msg = dispTr(
+        `⚠️ Çift renk klipslerde mükerrer / ters kombinasyon tespit edildi:\n"${first.existing}" ile "${first.current}" aynı renktir.\n(Farklı kümesler için kullanıyorsanız kaydedebilirsiniz).\n\nYine de kaydetmek istiyor musunuz?`
+      )
+      if (!window.confirm(msg)) {
+        return
+      }
     }
     const mergedCodes = sortTr([...new Set([...parsedSingleCodes, ...parsedDualCodes])])
     // Cinsler kümes bazında kaydedilir: her giriş kendi kümesine yazılır.
@@ -325,7 +593,7 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
   }
 
   return (
-    <div style={{ maxWidth: 840, margin: '0 auto' }}>
+    <div style={{ maxWidth: 1200, margin: '0 auto' }}>
       {/* ÜST SATIR: Çıkış ve Geçmiş (her zaman görünür, her yerden erişilebilir) */}
       <div
         style={{
@@ -566,6 +834,100 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
           {openCards.has('codes') && (
             <div className="settings-card-body">
               {/* İki Ayrı Tik / Onay Kutusu: Düz Renkler & Çift Renkler */}
+              {/* YETİM / AYARLARDA TANIMSIZ KLİPSLER DEDEKTÖRÜ */}
+              {orphanCodes.length > 0 && (
+                <div
+                  style={{
+                    padding: '14px 16px',
+                    background: 'rgba(245, 158, 11, 0.12)',
+                    border: '1px solid rgba(245, 158, 11, 0.5)',
+                    borderRadius: 10,
+                    marginBottom: 16
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: 13.5, color: '#f59e0b', display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                    <span>⚠️ {dispTr('KUŞLARDA KAYITLI AMA AYARLARDA TANIMSIZ KLİPSLER TESPİT EDİLDİ')} ({orphanCodes.length})</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 10, lineHeight: 1.5 }}>
+                    {dispTr('Aşağıdaki kodlar kuşlarınızın künyesinde yazılı ancak ayarlardaki klips listenizde bulunmuyor (örneğin yanlışlıkla eklenip ayarlarda görünmeyen "BEJ" gibi kodlar). Buradan tek tıkla adını düzeltebilir veya kuşlardan silebilirsiniz:')}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {orphanCodes.map(({ code, count }) => (
+                      <div
+                        key={code}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '8px 12px',
+                          background: 'var(--panel-1)',
+                          border: '1px solid var(--line)',
+                          borderRadius: 8,
+                          flexWrap: 'wrap',
+                          gap: 8
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <Ring text={code} />
+                          <strong style={{ fontSize: 13 }}>{code}</strong>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              padding: '2px 8px',
+                              borderRadius: 12,
+                              background: 'rgba(56, 189, 248, 0.15)',
+                              color: 'var(--accent)',
+                              fontWeight: 600
+                            }}
+                          >
+                            {count} {dispTr('kuşta kayıtlı')}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="btn small"
+                            style={{ background: 'var(--accent)', color: '#fff', fontSize: 11, padding: '4px 8px' }}
+                            onClick={() => {
+                              const suggested = code.endsWith('KLİPS') ? code : `${code} KLİPS`
+                              const newName = window.prompt(dispTr(`"${code}" için yeni klips adı girin:`), suggested)
+                              if (newName && newName.trim()) {
+                                onRenameKlips?.(code, newName.trim())
+                              }
+                            }}
+                            title={dispTr('Kuşlardaki bu kodu yeni bir klips adıyla değiştirir')}
+                          >
+                            ✏️ {dispTr(`"${code.endsWith('KLİPS') ? code : `${code} KLİPS`}" Yap`)}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn small"
+                            style={{ background: '#ef4444', color: '#fff', fontSize: 11, padding: '4px 8px' }}
+                            onClick={() => {
+                              if (window.confirm(dispTr(`"${code}" kodu ${count} kuşun ayağından tamamen silinecek. Emin misiniz?`))) {
+                                onRenameKlips?.(code, '')
+                              }
+                            }}
+                            title={dispTr('Kuşların ayağından bu kodu tamamen temizler')}
+                          >
+                            🗑️ {dispTr('Kuşlardan Sil')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn small"
+                            style={{ fontSize: 11, padding: '4px 8px' }}
+                            onClick={() => handleAddSingleCode(code)}
+                            title={dispTr('Bu kodu düz klipsler listesine ekler')}
+                          >
+                            ➕ {dispTr('Ayarlara Ekle')}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div
                 style={{
                   display: 'flex',
@@ -634,28 +996,115 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
                       marginBottom: 12
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
                       <span style={{ fontWeight: 700, fontSize: 13.5 }}>{dispTr('🎨 DÜZ (TEK) RENK KLİPSLER')} ({parsedSingleCodes.length})</span>
                       <span className="muted" style={{ fontSize: 11 }}>{dispTr('Her iki ayak için geçerli')}</span>
                     </div>
-                    <label style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>{dispTr('Virgülle ayırarak girin:')}</label>
-                    <input
-                      value={singleCodes}
-                      onChange={e => setSingleCodes(e.target.value)}
-                      placeholder={dispTr('Örn: BEYAZ KLİPS, SARI KLİPS, YEŞİL KLİPS, MAVİ KLİPS')}
-                      style={{ marginBottom: 12 }}
-                    />
 
-                    {parsedSingleCodes.length > 0 && (
-                      <div>
-                        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: 'var(--muted)' }}>
-                          {dispTr('Düz Renk Paletleri (Otomatik veya Elle Seçim):')}
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
-                          {parsedSingleCodes.map(code => renderColorCard(code))}
+                    {/* Hızlı Yeni Klips Ekleme Alanı */}
+                    <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                      <input
+                        value={newSingleCodeInput}
+                        onChange={e => setNewSingleCodeInput(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            handleAddSingleCode()
+                          }
+                        }}
+                        placeholder={dispTr('Yeni Klips Adı (Örn: LİMONİ KLİPS)...')}
+                        style={{ flex: 1, margin: 0 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn primary"
+                        onClick={() => handleAddSingleCode()}
+                        style={{ whiteSpace: 'nowrap', padding: '0 16px', fontSize: 12 }}
+                      >
+                        {dispTr('➕ Ekle')}
+                      </button>
+                    </div>
+
+                    {/* Filtreleme Butonları (Tümü, Kullanılanlar, Kullanılmayanlar) */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 12, color: 'var(--muted)', fontWeight: 600 }}>{dispTr('Filtrele:')}</span>
+                      <button
+                        type="button"
+                        className={`btn small ${singleFilterUsage === 'all' ? 'primary' : ''}`}
+                        onClick={() => setSingleFilterUsage('all')}
+                        style={{ fontSize: 11, padding: '2px 8px' }}
+                      >
+                        {dispTr('Tümü')} ({parsedSingleCodes.length})
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn small ${singleFilterUsage === 'used' ? 'primary' : ''}`}
+                        onClick={() => setSingleFilterUsage('used')}
+                        style={{ fontSize: 11, padding: '2px 8px' }}
+                      >
+                        {dispTr('Kuşlarda Takılı Olanlar')} ({singleInUseCount})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => setSingleFilterUsage('unused')}
+                        style={{
+                          fontSize: 11,
+                          padding: '2px 8px',
+                          color: singleFilterUsage === 'unused' ? '#fff' : (singleUnusedCount > 0 ? '#f59e0b' : 'var(--muted)'),
+                          background: singleFilterUsage === 'unused' ? '#f59e0b' : 'transparent',
+                          borderColor: singleUnusedCount > 0 ? '#f59e0b' : 'var(--line)',
+                          fontWeight: singleUnusedCount > 0 ? 700 : 500
+                        }}
+                      >
+                        {dispTr('Kuşlara Takılı Olmayanlar')} ({singleUnusedCount})
+                      </button>
+                    </div>
+
+                    {/* Klips Kartları Listesi */}
+                    {displayedSingleCodes.length > 0 ? (
+                      <div style={{ marginBottom: 12 }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 8 }}>
+                          {displayedSingleCodes.map(code => renderColorCard(code, 'single'))}
                         </div>
                       </div>
+                    ) : (
+                      <div style={{ padding: 14, textAlign: 'center', color: 'var(--muted)', fontSize: 12.5, background: 'var(--panel-1)', borderRadius: 8, marginBottom: 12 }}>
+                        {dispTr('Bu filtreye uygun klips bulunmuyor.')}
+                      </div>
                     )}
+
+                    {/* Toplu Metin Düzenleme Akordiyonu */}
+                    <div style={{ borderTop: '1px dashed var(--line)', paddingTop: 8, marginTop: 8 }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowSingleBulkText(prev => !prev)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: 'var(--muted)',
+                          fontSize: 11.5,
+                          cursor: 'pointer',
+                          padding: 0,
+                          textDecoration: 'underline'
+                        }}
+                      >
+                        {showSingleBulkText ? dispTr('▲ Toplu Metin Kutusunu Gizle') : dispTr('▼ Toplu Metin Olarak Düzenle (Virgüllü Liste)')}
+                      </button>
+                      {showSingleBulkText && (
+                        <div style={{ marginTop: 8 }}>
+                          <label style={{ fontSize: 11.5, marginBottom: 4, display: 'block', color: 'var(--muted)' }}>
+                            {dispTr('Virgülle ayırarak düzenleyebilirsiniz:')}
+                          </label>
+                          <input
+                            value={singleCodes}
+                            onChange={e => setSingleCodes(e.target.value)}
+                            placeholder={dispTr('Örn: BEYAZ KLİPS, SARI KLİPS, YEŞİL KLİPS, MAVİ KLİPS')}
+                            style={{ margin: 0 }}
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -671,17 +1120,34 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
                       marginBottom: 12
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
                       <span style={{ fontWeight: 700, fontSize: 13.5 }}>{dispTr('🎨 ÇİFT RENK KLİPSLER')} ({parsedDualCodes.length})</span>
                       <span className="muted" style={{ fontSize: 11 }}>{dispTr('Ters sıra kombini otomatik engellenir')}</span>
                     </div>
-                    <label style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>{dispTr('Virgülle ayırarak girin:')}</label>
-                    <input
-                      value={dualCodes}
-                      onChange={e => setDualCodes(e.target.value)}
-                      placeholder={dispTr('Örn: SARI-KIRMIZI KLİPS, SİYAH-BEYAZ KLİPS, SARI-MAVİ KLİPS')}
-                      style={{ marginBottom: 12 }}
-                    />
+
+                    {/* Hızlı Çift Renk Klips Ekleme Alanı */}
+                    <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                      <input
+                        value={newDualCodeInput}
+                        onChange={e => setNewDualCodeInput(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            handleAddDualCode()
+                          }
+                        }}
+                        placeholder={dispTr('Yeni Çift Renk Klips (Örn: SARI-KIRMIZI KLİPS)...')}
+                        style={{ flex: 1, margin: 0 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn primary"
+                        onClick={() => handleAddDualCode()}
+                        style={{ whiteSpace: 'nowrap', padding: '0 16px', fontSize: 12 }}
+                      >
+                        {dispTr('➕ Ekle')}
+                      </button>
+                    </div>
 
                     {/* Mükerrer Çift Renk Uyarısı */}
                     {dualDuplicates.length > 0 && (
@@ -701,7 +1167,7 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
                           <span>{dispTr('⚠️ MÜKERRER / TERS KOMBİNASYON TESPİT EDİLDİ:')}</span>
                         </div>
                         <div>
-                          {dispTr('Aynı renkler ters sırada dahi olsa 2 kez girilemez. Lütfen mükerrer olanı silin:')}
+                          {dispTr('Aynı kümes için aynı renkler ters sırada dahi olsa 2 kez girilemez. Lütfen mükerrer olanı silin:')}
                         </div>
                         <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
                           {dualDuplicates.map((dup, idx) => (
@@ -713,16 +1179,225 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
                       </div>
                     )}
 
-                    {parsedDualCodes.length > 0 && (
-                      <div>
-                        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: 'var(--muted)' }}>
-                          {dispTr('Çift Renk Paletleri (Otomatik veya Elle Seçim):')}
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
-                          {parsedDualCodes.map(code => renderColorCard(code))}
+                    {/* Filtreleme Butonları (Tümü, Kullanılanlar, Kullanılmayanlar) */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 12, color: 'var(--muted)', fontWeight: 600 }}>{dispTr('Filtrele:')}</span>
+                      <button
+                        type="button"
+                        className={`btn small ${dualFilterUsage === 'all' ? 'primary' : ''}`}
+                        onClick={() => setDualFilterUsage('all')}
+                        style={{ fontSize: 11, padding: '2px 8px' }}
+                      >
+                        {dispTr('Tümü')} ({parsedDualCodes.length})
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn small ${dualFilterUsage === 'used' ? 'primary' : ''}`}
+                        onClick={() => setDualFilterUsage('used')}
+                        style={{ fontSize: 11, padding: '2px 8px' }}
+                      >
+                        {dispTr('Kuşlarda Takılı Olanlar')} ({dualInUseCount})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={() => setDualFilterUsage('unused')}
+                        style={{
+                          fontSize: 11,
+                          padding: '2px 8px',
+                          color: dualFilterUsage === 'unused' ? '#fff' : (dualUnusedCount > 0 ? '#f59e0b' : 'var(--muted)'),
+                          background: dualFilterUsage === 'unused' ? '#f59e0b' : 'transparent',
+                          borderColor: dualUnusedCount > 0 ? '#f59e0b' : 'var(--line)',
+                          fontWeight: dualUnusedCount > 0 ? 700 : 500
+                        }}
+                      >
+                        {dispTr('Kuşlara Takılı Olmayanlar')} ({dualUnusedCount})
+                      </button>
+                    </div>
+
+                    {/* Çift Renk Kartları Listesi */}
+                    {displayedDualCodes.length > 0 ? (
+                      <div style={{ marginBottom: 12 }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 8 }}>
+                          {displayedDualCodes.map(code => renderColorCard(code, 'dual'))}
                         </div>
                       </div>
+                    ) : (
+                      <div style={{ padding: 14, textAlign: 'center', color: 'var(--muted)', fontSize: 12.5, background: 'var(--panel-1)', borderRadius: 8, marginBottom: 12 }}>
+                        {dispTr('Bu filtreye uygun çift renk klips bulunmuyor.')}
+                      </div>
                     )}
+
+                    {/* Toplu Metin Düzenleme Akordiyonu */}
+                    <div style={{ borderTop: '1px dashed var(--line)', paddingTop: 8, marginTop: 8 }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowDualBulkText(prev => !prev)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: 'var(--muted)',
+                          fontSize: 11.5,
+                          cursor: 'pointer',
+                          padding: 0,
+                          textDecoration: 'underline'
+                        }}
+                      >
+                        {showDualBulkText ? dispTr('▲ Toplu Metin Kutusunu Gizle') : dispTr('▼ Toplu Metin Olarak Düzenle (Virgüllü Liste)')}
+                      </button>
+                      {showDualBulkText && (
+                        <div style={{ marginTop: 8 }}>
+                          <label style={{ fontSize: 11.5, marginBottom: 4, display: 'block', color: 'var(--muted)' }}>
+                            {dispTr('Virgülle ayırarak düzenleyebilirsiniz:')}
+                          </label>
+                          <input
+                            value={dualCodes}
+                            onChange={e => setDualCodes(e.target.value)}
+                            placeholder={dispTr('Örn: SARI-KIRMIZI KLİPS, SİYAH-BEYAZ KLİPS, SARI-MAVİ KLİPS')}
+                            style={{ margin: 0 }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Elinizdeki Düz Renklerden Türetilen Yeni Çift Renk Kombinasyonları */}
+                    <div
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        background: 'var(--panel-1)',
+                        border: '1px solid var(--line)',
+                        borderRadius: 8
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span>💡 {dispTr('KULLANILABİLİR YENİ KOMBİNASYONLAR')}</span>
+                            <span
+                              style={{
+                                fontSize: 11,
+                                padding: '1px 8px',
+                                borderRadius: 10,
+                                background: availableCombinations.length > 0 ? 'var(--accent)' : 'var(--line)',
+                                color: '#fff',
+                                fontWeight: 700
+                              }}
+                            >
+                              {availableCombinations.length}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>
+                            {dispTr('Düz renklerinizden üretilebilecek ve henüz listenizde (tersi dahi) olmayan çift renk kombinasyonları (Bej ve Neon Yeşili hariç, sadece düz Yeşil):')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn small"
+                          onClick={() => setShowSuggestions(prev => !prev)}
+                          style={{
+                            fontSize: 11.5,
+                            padding: '4px 10px',
+                            fontWeight: 600,
+                            borderColor: showSuggestions ? 'var(--accent)' : 'var(--line)'
+                          }}
+                        >
+                          {showSuggestions ? dispTr('▲ Kombinasyonları Gizle') : dispTr('▼ Kombinasyonları İncele')} ({availableCombinations.length})
+                        </button>
+                      </div>
+
+                      {showSuggestions && (
+                        <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 10 }}>
+                          {/* Arama ve Toplu Ekleme */}
+                          <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+                            <input
+                              value={suggestionSearch}
+                              onChange={e => setSuggestionSearch(e.target.value)}
+                              placeholder={dispTr('Kombinasyonlarda ara (örn: YEŞİL, BEYAZ, MAVİ)...')}
+                              style={{ flex: 1, minWidth: 200, margin: 0, fontSize: 12 }}
+                            />
+                            {filteredSuggestions.length > 0 && (
+                              <button
+                                type="button"
+                                className="btn small primary"
+                                onClick={handleAddAllFilteredSuggestions}
+                                style={{ fontSize: 11.5, whiteSpace: 'nowrap', padding: '0 12px' }}
+                              >
+                                {dispTr('✨ Tümünü Ekle')} ({filteredSuggestions.length})
+                              </button>
+                            )}
+                          </div>
+
+                          {filteredSuggestions.length > 0 ? (
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
+                                gap: 8,
+                                maxHeight: 380,
+                                overflowY: 'auto',
+                                paddingRight: 4
+                              }}
+                            >
+                              {filteredSuggestions.map(comb => (
+                                <div
+                                  key={comb}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    padding: '6px 12px',
+                                    background: 'var(--panel-2)',
+                                    border: '1px solid var(--line)',
+                                    borderRadius: 8,
+                                    gap: 8
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, overflow: 'hidden', flex: 1 }}>
+                                    <Ring
+                                      text={comb}
+                                      style={{
+                                        overflow: 'visible',
+                                        textOverflow: 'clip',
+                                        whiteSpace: 'nowrap',
+                                        maxWidth: 'none',
+                                        fontSize: 12.5,
+                                        padding: '3px 8px'
+                                      }}
+                                    />
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="btn small"
+                                    onClick={() => handleAddDualCode(comb)}
+                                    style={{
+                                      fontSize: 11,
+                                      padding: '4px 12px',
+                                      whiteSpace: 'nowrap',
+                                      flexShrink: 0,
+                                      background: 'var(--accent)',
+                                      color: '#fff',
+                                      border: 'none',
+                                      fontWeight: 600,
+                                      cursor: 'pointer'
+                                    }}
+                                    title={dispTr('Bu çift rengi listenize ekleyin')}
+                                  >
+                                    {dispTr('➕ Ekle')}
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div style={{ padding: 12, textAlign: 'center', color: 'var(--muted)', fontSize: 12 }}>
+                              {suggestionSearch.trim()
+                                ? dispTr('Aramanıza uygun yeni kombinasyon bulunamadı.')
+                                : dispTr('Tüm olası kombinasyonlar zaten listenizde kayıtlı!')}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1356,7 +2031,7 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onNo
                   onClick={async () => {
                     setCheckingUpdate(true)
                     try {
-                      const res = await checkForUpdate()
+                      const res = await checkForUpdate({ manual: true })
                       setCheckingUpdate(false)
                       if (res.hasUpdate && res.update) {
                         if (typeof onOpenUpdate === 'function') {

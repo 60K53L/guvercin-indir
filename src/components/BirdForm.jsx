@@ -2,11 +2,12 @@ import { useMemo, useState, useRef, useEffect, useCallback } from 'react'
 import {
   SEX, ringOf, relationshipCoefficient, kinshipPct, trUpper, isFormer,
   relationLabel, isGone, statusOptionsAlpha, parentCompare, sharedOffspring,
-  compareBirds, sortTr, isDualCode, trSearch, footCode, footNumber, dispTr,
-  EXTERNAL_PARENT_STATUS, normalizeExternalParent, extractAllRingCodes
+  compareBirds, sortTr, isDualCode, trSearch, footCode, footNumber, dispTr, foldTr,
+  EXTERNAL_PARENT_STATUS, normalizeExternalParent, isAutoChickName, ringMatch,
+  isChickBird
 } from '../lib.js'
 import { normalizeBird } from '../schema.js'
-import { birdInCoop, coopCinsiList, coopList, fallbackCoopId, findCoopRingDuplicate, resolveBirdCoopId, sortCinsi } from '../coops.js'
+import { birdInCoop, coopCinsiList, coopList, fallbackCoopId, findCoopRingDuplicate, resolveBirdCoopId, sortCinsi, isCifthaneCoop } from '../coops.js'
 import { PhotoBox } from './PhotoBox.jsx'
 import CodePicker from './CodePicker.jsx'
 import BirdPicker from './BirdPicker.jsx'
@@ -18,7 +19,8 @@ const blank = {
   status: 'damizlik', line: '', sireId: '', damId: '', coopId: '',
   sireOutside: null, damOutside: null,
   layingDate: '', birthDate: '', notes: '', photos: [],
-  federationRing: '', chipNo: '', strain: '', raceResults: ''
+  federationRing: '', chipNo: '', strain: '', raceResults: '',
+  asiDose1: false, asiDose2: false, asiDose1Date: '', asiDose2Date: ''
 }
 
 /** Anne/baba seçicisinin altında görünen kayıt dışı durumları. */
@@ -37,9 +39,32 @@ export default function BirdForm({
   )
   const defaultCoopId = activeCoopId || fallbackCoopId(coopOptions)
 
+  const isMated = useMemo(() => {
+    return Boolean(bird?.id && (db?.pairings || []).some(p => !isFormer(p) && (p.maleId === bird.id || p.femaleId === bird.id)))
+  }, [bird?.id, db?.pairings])
+
   const [f, setF] = useState(() => {
     const norm = normalizeBird(bird)
-    const isChick = norm?.status === 'yavru' || norm?.sex === '?'
+    const isMatedBird = Boolean(bird?.id && (db?.pairings || []).some(p => !isFormer(p) && (p.maleId === bird.id || p.femaleId === bird.id)))
+    const effectiveInitStatus = norm?.status || (norm?.sex === '?' ? 'yavru' : blank.status)
+    const isDamizlik = effectiveInitStatus === 'damizlik'
+    const isChick = effectiveInitStatus === 'yavru' || isChickBird({ ...norm, status: effectiveInitStatus }, isMatedBird)
+    // Aşı başlangıç durumu:
+    // Damızlık ya da mevcutta eşi olan tüm kuşlar 2 doz aşılandı kabul edilir.
+    // Yeni veya mevcut yavru durumlu kuşlar aşısız (false/false) başlar; aşılarını kullanıcı kendisi ayarlar.
+    let initDose1 = false
+    let initDose2 = false
+    if (isDamizlik || isMatedBird) {
+      initDose1 = true
+      initDose2 = true
+    } else if (norm?.asiDose1 !== undefined || norm?.asiDose2 !== undefined) {
+      initDose1 = Boolean(norm?.asiDose1)
+      initDose2 = Boolean(norm?.asiDose2)
+    } else if (!isChick) {
+      initDose1 = true
+      initDose2 = true
+    }
+
     return {
       ...blank,
       ...norm,
@@ -49,11 +74,61 @@ export default function BirdForm({
       leftCode: norm?.leftCode || '',
       rightNumber: norm?.rightNumber || '',
       leftNumber: norm?.leftNumber || '',
-      listFoot: norm?.listFoot || ''
+      listFoot: norm?.listFoot || '',
+      cifthaneNo: norm?.cifthaneNo || '',
+      nestNo: norm?.nestNo || '',
+      nestNo2: norm?.nestNo2 || '',
+      fosterParentId: norm?.fosterParentId || '',
+      asiDose1: initDose1,
+      asiDose2: initDose2,
+      asiDose1Date: norm?.asiDose1Date || (initDose1 ? norm?.createdAt?.slice(0, 10) || '' : ''),
+      asiDose2Date: norm?.asiDose2Date || (initDose2 ? norm?.createdAt?.slice(0, 10) || '' : '')
     }
   })
   const [showDualKlips, setShowDualKlips] = useState(() => Boolean(isDualCode(f.rightCode) || isDualCode(f.leftCode)))
+  const [moveFamilyWithCoop, setMoveFamilyWithCoop] = useState(true)
+  const wasOriginallyChick = useRef(Boolean(bird?.id && (bird?.status === 'yavru' || bird?.sex === '?')))
   const [err, setErr] = useState('')
+
+  const selectedCoop = useMemo(() => {
+    const list = Array.isArray(coopOptions) && coopOptions.length ? coopOptions : (db?.settings?.coops || [])
+    const targetId = f.coopId || defaultCoopId
+    return list.find(c => c.id === targetId) || null
+  }, [coopOptions, db?.settings?.coops, f.coopId, defaultCoopId])
+
+  const isCifthane = useMemo(() => isCifthaneCoop(selectedCoop), [selectedCoop])
+
+  const handleCifthaneNoChange = (val) => {
+    const cleanVal = String(val ?? '').trim()
+    setF(prev => {
+      let nextName = prev.name
+      const isChick = prev.status === 'yavru'
+      if (isChick && (!prev.name || isAutoChickName(prev.name))) {
+        nextName = cleanVal ? `${cleanVal} NOLU ÇİFTHANE YAVRUSU` : ''
+      }
+      return {
+        ...prev,
+        cifthaneNo: cleanVal,
+        name: nextName
+      }
+    })
+  }
+
+  const handleNestNoChange = (val) => {
+    const cleanVal = String(val ?? '').trim()
+    setF(prev => ({
+      ...prev,
+      nestNo: cleanVal
+    }))
+  }
+
+  const handleNestNo2Change = (val) => {
+    const cleanVal = String(val ?? '').trim()
+    setF(prev => ({
+      ...prev,
+      nestNo2: cleanVal
+    }))
+  }
   const [showSexGuide, setShowSexGuide] = useState(false)
   // Fotoğraf silme KAYDET anına ertelenir: "Vazgeç"e basınca silinen
   // fotoğraf geri gelmiyordu (yanlışlıkla veri kaybı). Bu oturumda eklenen
@@ -176,12 +251,15 @@ export default function BirdForm({
     setF(prev => {
       const autoCinsi = (!prev.cinsi && parent?.cinsi) ? parent.cinsi : prev.cinsi
       const autoLine = (!prev.line && parent?.line) ? parent.line : prev.line
+      // Eğer seçilen öz ebeveyn önceden bakıcı olarak atanmışsa temizle (öz ebeveyn evlatlık bakamaz)
+      const clearFoster = prev.fosterParentId === id
       return {
         ...prev,
         [idKey]: id,
         [outKey]: null,
         cinsi: autoCinsi,
-        line: autoLine
+        line: autoLine,
+        ...(clearFoster ? { fosterParentId: '' } : {})
       }
     })
   }
@@ -203,6 +281,9 @@ export default function BirdForm({
     const number = mainLeft ? (leftNumber || rightNumber) : (rightNumber || leftNumber)
 
     let finalName = up(f.name).trim()
+    if (f.status !== 'yavru' && isAutoChickName(finalName)) {
+      finalName = ''
+    }
     if (!code && !number && !finalName && !fedRing) {
       if (f.status !== 'yavru') {
         return setErr('En az bir bilgi girin: Klips Rengi, Numara, Ad veya Federasyon Markası')
@@ -268,9 +349,21 @@ export default function BirdForm({
       color: up(f.color).trim(),
       line: up(f.line).trim(),
       notes: up(f.notes).trim(),
+      cifthaneNo: isCifthane ? (f.cifthaneNo || '').trim() : '',
+      nestNo: isCifthane ? '' : (f.nestNo || '').trim(),
+      nestNo2: isCifthane ? '' : (f.nestNo2 || '').trim(),
+      fosterParentId: (f.fosterParentId || '').trim(),
       damOutside: normalizeExternalParent(f.damOutside, f.damId),
-      sireOutside: normalizeExternalParent(f.sireOutside, f.sireId)
-    }), effectiveMateId || '')
+      sireOutside: normalizeExternalParent(f.sireOutside, f.sireId),
+      asiDose1: (f.status === 'damizlik' || isMated || Boolean(effectiveMateId)) ? true : Boolean(f.asiDose1),
+      asiDose2: (f.status === 'damizlik' || isMated || Boolean(effectiveMateId)) ? true : Boolean(f.asiDose2),
+      asiDose1Date: (f.status === 'damizlik' || isMated || Boolean(effectiveMateId))
+        ? (f.asiDose1Date || '2026-11-12')
+        : (f.asiDose1 ? (f.asiDose1Date || new Date().toISOString().slice(0, 10)) : ''),
+      asiDose2Date: (f.status === 'damizlik' || isMated || Boolean(effectiveMateId))
+        ? (f.asiDose2Date || '2026-11-24')
+        : (f.asiDose2 ? (f.asiDose2Date || new Date().toISOString().slice(0, 10)) : '')
+    }), effectiveMateId || '', { moveFamilyWithCoop })
     // Kayıt başarıyla gönderildi → ertelenen fotoğraf silmelerini uygula.
     if (pendingDeletes.length) {
       for (const name of pendingDeletes) api.photoDelete(name).catch(() => {})
@@ -290,20 +383,28 @@ export default function BirdForm({
     const c = (code || '').trim()
     if (!c) return { used: [], next: '' }
     const targetCoopId = resolveBirdCoopId(f, coopOptions)
+    // 3 renkli veya tüm kümeslerde ortak olan klipsler (örn: KIRMIZI-SARI-SİYAH KLİPS):
+    // Kullanıcı kuralı: Bu klips grubu her 3 kümeste de geçerlidir ve ortak tek sayaçla (sadece sayılarla) ilerler.
+    const m = ringMatch(c)
+    const isCrossCoopCode = isDualCode(c) && (Boolean(m?.isTriple) || trSearch(c).includes('KIRMIZI SARI SIYAH'))
+
     const used = db.birds
       .filter(b =>
         b.id !== f.id &&
-        resolveBirdCoopId(b, coopOptions) === targetCoopId &&
+        !isGone(b) &&
+        (isCrossCoopCode ? true : resolveBirdCoopId(b, coopOptions) === targetCoopId) &&
         footNumber(b, foot) &&
         trSearch(footCode(b, foot)) === trSearch(c)
       )
       .map(b => footNumber(b, foot))
       .sort((a, b) => a.localeCompare(b, 'tr', { numeric: true }))
     const nums = used.map(Number).filter(n => !Number.isNaN(n))
-    if (!nums.length) return { used, next: '' }
-    const pad = used.reduce((w, s) => Math.max(w, /^\d+$/.test(s) && s.length > 1 ? s.length : 0), 0)
+    // KULLANICI KURALI: Yeni klips seçildiğinde otomatik gelen ilk numara daima 2 haneli '01' olur.
+    if (!nums.length) return { used, next: '01' }
+    // Otomatik numaralandırma daima en az 2 haneli (01, 02, 03... 10) olarak formatlanır
+    const pad = Math.max(2, used.reduce((w, s) => Math.max(w, /^\d+$/.test(s) && s.length > 1 ? s.length : 0), 0))
     const next = String(Math.max(...nums) + 1)
-    return { used, next: pad ? next.padStart(pad, '0') : next }
+    return { used, next: next.padStart(pad, '0') }
   }
 
   const leftSuggest = footSuggest('left', f.leftCode)
@@ -415,8 +516,26 @@ export default function BirdForm({
     return [...new Set(list)]
   }, [f.leftCode, f.rightCode, f.code])
 
+  const babaTargetKlipsCodes = useMemo(() => {
+    const list = [f.leftCode, f.rightCode, f.code]
+    if (currentDam) {
+      list.push(currentDam.leftCode, currentDam.rightCode, currentDam.code)
+    }
+    return [...new Set(list.filter(Boolean).map(k => String(k).trim()))]
+  }, [f.leftCode, f.rightCode, f.code, currentDam])
+
+  // Anne seçildiğinde annenin mevcut eşi varsa baba seçiminde en tepede önerilir
+  const damMateId = useMemo(() => {
+    if (!f.damId) return ''
+    for (const p of db.pairings || []) {
+      if (isFormer(p)) continue
+      if (p.femaleId === f.damId) return p.maleId || ''
+    }
+    return ''
+  }, [f.damId, db.pairings])
+
   const anneSirala = useMemo(() => parentCompare(targetKlipsCodes), [targetKlipsCodes])
-  const babaSirala = useMemo(() => parentCompare(targetKlipsCodes), [targetKlipsCodes])
+  const babaSirala = useMemo(() => parentCompare(babaTargetKlipsCodes), [babaTargetKlipsCodes])
 
   // Mevcut ebeveyn başka kümesdeyse de seçili kalabilsin: aday listesine
   // eklenir; böylece form "BİLİNMİYOR" göstermez ve kayıt bağı kopmaz.
@@ -429,8 +548,15 @@ export default function BirdForm({
   const sireCandidates = useMemo(() => {
     const list = parentCandidates.filter(b => b.sex === 'M')
     if (currentSire && !list.some(b => b.id === currentSire.id)) list.push(currentSire)
-    return list.sort(babaSirala)
-  }, [parentCandidates, currentSire, babaSirala])
+    return list.sort((a, b) => {
+      // 1. Annenin mevcut kayıtlı eşi varsa en başta çıksın!
+      if (damMateId) {
+        if (a.id === damMateId && b.id !== damMateId) return -1
+        if (b.id === damMateId && a.id !== damMateId) return 1
+      }
+      return babaSirala(a, b)
+    })
+  }, [parentCandidates, currentSire, babaSirala, damMateId])
 
   const parentTag = (b) =>
     b && !birdInCoop(b, targetCoopId, db) ? 'BAŞKA KÜMES' : ''
@@ -457,8 +583,79 @@ export default function BirdForm({
   }, [db.birds, f, selectedMate])
 
   const allKlipsCodes = useMemo(() => {
-    return extractAllRingCodes(db).allCodes
-  }, [db.birds, db.settings?.codes, db.settings?.singleCodes, db.settings?.dualCodes, db.settings?.rightCodes, db.settings?.leftCodes])
+    const s = db.settings || {}
+    const hasExplicit = (Array.isArray(s.singleCodes) && s.singleCodes.length > 0) ||
+                        (Array.isArray(s.dualCodes) && s.dualCodes.length > 0)
+    const settingsCodes = hasExplicit
+      ? [...(s.singleCodes || []), ...(s.dualCodes || [])]
+      : [...(s.codes || []), ...(s.rightCodes || []), ...(s.leftCodes || [])]
+
+    // Kuşlardaki eski veya hatalı kodları asla genel seçim listesine karıştırma!
+    // Yalnızca şu an düzenlenen mevcut kuşun kendi üzerinde seçili olan kod varsa ekle
+    const currentBirdCodes = [f?.code, f?.leftCode, f?.rightCode].filter(Boolean)
+    return sortTr([...new Set([...settingsCodes, ...currentBirdCodes, 'KIRMIZI-SARI-SİYAH KLİPS'])])
+  }, [db.settings?.codes, db.settings?.singleCodes, db.settings?.dualCodes, db.settings?.rightCodes, db.settings?.leftCodes, f?.code, f?.leftCode, f?.rightCode])
+
+  const fosterCandidates = useMemo(() => {
+    const adults = db?.birds?.filter(b => {
+      if (b.id === f.id || b.status === 'yavru' || isGone(b)) return false
+      // Öz anne ve baba bakıcı listesinden elenir (öz ebeveyn evlatlık bakıcısı olamaz)
+      if (f.sireId && b.id === f.sireId) return false
+      if (f.damId && b.id === f.damId) return false
+      return true
+    }) || []
+    const processedIds = new Set()
+    const list = []
+
+    // 1. Eşleşmiş çiftler (çifti temsil eden damızlık kuş listelenir, eşi elenir; anne-baba ayrışmaz)
+    for (const p of (db.pairings || [])) {
+      if (isFormer(p)) continue
+      const m = adults.find(b => b.id === p.maleId)
+      const fm = adults.find(b => b.id === p.femaleId)
+      if (m && fm) {
+        processedIds.add(m.id)
+        processedIds.add(fm.id)
+        // Çifti temsil eden kuş (Erkek) — kümes adı + çifthane/yuva bilgisi açıkça yazılır ki karışmasın
+        const mCoopId = resolveBirdCoopId(m, coopOptions)
+        const mCoop = coopOptions.find(c => c.id === mCoopId)
+        const mIsCift = isCifthaneCoop(mCoop)
+        const nest = mIsCift ? (m.cifthaneNo || fm.cifthaneNo || '') : (m.nestNo || fm.nestNo || '')
+        const typeTag = mIsCift ? 'Çifthane' : 'Yuvalık'
+        const nestStr = nest
+          ? `[${mCoop?.name || ''} · ${typeTag} #${nest}]`
+          : (mCoop?.name ? `[${mCoop.name}]` : '')
+        list.push({
+          ...m,
+          name: [m.name, nestStr].filter(Boolean).join(' ')
+        })
+      }
+    }
+
+    // 2. Kalan tekil / eşleşmemiş kuşlar
+    for (const b of adults) {
+      if (processedIds.has(b.id)) continue
+      const bCoopId = resolveBirdCoopId(b, coopOptions)
+      const bCoop = coopOptions.find(c => c.id === bCoopId)
+      const bIsCift = isCifthaneCoop(bCoop)
+      const nest = bIsCift ? (b.cifthaneNo || '') : (b.nestNo || '')
+      const typeTag = bIsCift ? 'Çifthane' : 'Yuvalık'
+      const nestStr = nest
+        ? `[${bCoop?.name || ''} · ${typeTag} #${nest}]`
+        : (bCoop?.name ? `[${bCoop.name}]` : '')
+      list.push({
+        ...b,
+        name: [b.name, nestStr].filter(Boolean).join(' ')
+      })
+    }
+
+    // Eğer mevcut seçili fosterParentId listede yoksa (ör. önceden dişi seçilmişse), onu da ekle ki görünür kalsın
+    if (f.fosterParentId && !list.some(b => b.id === f.fosterParentId)) {
+      const curFoster = db?.birds?.find(b => b.id === f.fosterParentId)
+      if (curFoster) list.unshift(curFoster)
+    }
+
+    return list
+  }, [db.birds, db.pairings, f.id, f.fosterParentId])
 
   const handleKlipsCodesChange = (nextCodes) => {
     if (onRightCodesChange) onRightCodesChange(nextCodes)
@@ -501,7 +698,33 @@ export default function BirdForm({
               <label style={{ textAlign: 'center', display: 'block' }}>{dispTr('Kümes')}</label>
               <select
                 value={f.coopId || defaultCoopId}
-                onChange={e => setF({ ...f, coopId: e.target.value })}
+                onChange={e => {
+                  const nextCoopId = e.target.value
+                  const nextCoop = coopOptions.find(c => c.id === nextCoopId)
+                  const nextIsCift = isCifthaneCoop(nextCoop)
+                  setF(prev => {
+                    let nextFoster = prev.fosterParentId || ''
+                    let nextName = prev.name
+                    if (nextIsCift && prev.status === 'yavru' && nextFoster) {
+                      const fp = (db?.birds || []).find(b => b.id === nextFoster)
+                      if (fp) {
+                        const fpCoopId = resolveBirdCoopId(fp, coopOptions)
+                        const fpIsCift = isCifthaneCoop(coopOptions.find(c => c.id === fpCoopId))
+                        if (fpCoopId !== nextCoopId && !fpIsCift) {
+                          nextFoster = ''
+                          if (/ALTINDA\s*YAVRU/i.test(nextName || '')) nextName = ''
+                        }
+                      }
+                    }
+                    return {
+                      ...prev,
+                      coopId: nextCoopId,
+                      fosterParentId: nextFoster,
+                      name: nextName,
+                      ...(nextIsCift ? { nestNo: '', nestNo2: '' } : { cifthaneNo: '' })
+                    }
+                  })
+                }}
               >
                 {coopOptions.map(coop => (
                   <option key={coop.id} value={coop.id}>{dispTr(coop.name)}</option>
@@ -510,6 +733,25 @@ export default function BirdForm({
               <div className="field-hint" style={{ textAlign: 'center' }}>
                 {dispTr('Kuş bu kümeste listelenir. Kümes değiştirilirse kuş yeni kümese taşınır; eş, yavru ve ebeveyn bağları korunur.')}
               </div>
+              <label style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                marginTop: 8,
+                justifyContent: 'center',
+                cursor: 'pointer',
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: '#38bdf8'
+              }}>
+                <input
+                  type="checkbox"
+                  checked={moveFamilyWithCoop}
+                  onChange={e => setMoveFamilyWithCoop(e.target.checked)}
+                  style={{ transform: 'scale(1.15)', cursor: 'pointer' }}
+                />
+                <span>{dispTr('Ailesi de taşınsın (Varsa mevcut eşi ve yavruları)')}</span>
+              </label>
             </div>
           )}
 
@@ -527,30 +769,6 @@ export default function BirdForm({
                 <strong style={{ fontSize: 13, letterSpacing: 0.5 }}>{dispTr('KLİPS RENGİ')}</strong>
                 <span className="muted" style={{ fontSize: 11.5 }}>{dispTr('(İsteğe bağlı)')}</span>
               </div>
-              <label
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color: showDualKlips ? 'var(--accent, #38bdf8)' : 'var(--muted)',
-                  cursor: 'pointer',
-                  userSelect: 'none',
-                  background: showDualKlips ? 'rgba(56, 189, 248, 0.12)' : 'transparent',
-                  padding: '3px 8px',
-                  borderRadius: 6,
-                  border: `1px solid ${showDualKlips ? 'var(--accent, #38bdf8)' : 'transparent'}`
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={showDualKlips}
-                  onChange={e => setShowDualKlips(e.target.checked)}
-                  style={{ accentColor: 'var(--accent, #38bdf8)', width: 15, height: 15, cursor: 'pointer' }}
-                />
-                <span>{dispTr('🎨 Çift Renkleri Göster')}</span>
-              </label>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -572,14 +790,51 @@ export default function BirdForm({
                     {dispTr('SOL AYAK')}
                   </label>
                   <span className="field-hint" style={{ margin: 0 }}>{dispTr('geldiği soy')}</span>
+                  <button
+                    type="button"
+                    className="btn small"
+                    style={{
+                      marginLeft: 'auto',
+                      fontSize: 11,
+                      padding: '2px 8px',
+                      background: 'linear-gradient(135deg, rgba(220, 38, 38, 0.18), rgba(234, 179, 8, 0.18), rgba(23, 23, 23, 0.18))',
+                      borderColor: 'rgba(234, 179, 8, 0.45)',
+                      color: 'var(--text)'
+                    }}
+                    title={dispTr('Soyu belirsiz, anne veya babası kaçmış/ölen yavrular için ortak 3 renkli klipsi seç')}
+                    onClick={() => {
+                      const crossSuggest = footSuggest('left', 'KIRMIZI-SARI-SİYAH KLİPS')
+                      setShowDualKlips(true)
+                      setF(prev => ({
+                        ...prev,
+                        leftCode: 'KIRMIZI-SARI-SİYAH KLİPS',
+                        leftNumber: prev.leftNumber || crossSuggest.next || '01',
+                        listFoot: 'left'
+                      }))
+                    }}
+                  >
+                    🎨 {dispTr('3 Renkli Soyu Belirsiz Klips')}
+                  </button>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <CodePicker
                       isColor={true}
                       codes={allKlipsCodes}
+                      db={db}
                       value={f.leftCode || ''}
-                      onChange={v => setF({ ...f, leftCode: v })}
+                      onChange={v => {
+                        const s = footSuggest('left', v)
+                        const autoNum = s.next || '01'
+                        const m = ringMatch(v)
+                        const isTripleOrCross = Boolean(m?.isTriple) || trSearch(v).includes('KIRMIZI SARI SIYAH')
+                        setF(prev => ({
+                          ...prev,
+                          leftCode: v,
+                          leftNumber: prev.leftNumber || autoNum,
+                          ...(isTripleOrCross ? { listFoot: 'left' } : {})
+                        }))
+                      }}
                       onCodesChange={handleKlipsCodesChange}
                       dualMode={showDualKlips}
                       onDualModeChange={setShowDualKlips}
@@ -593,10 +848,10 @@ export default function BirdForm({
                   <input
                     value={f.leftNumber || ''}
                     onChange={setUpper('leftNumber')}
-                    placeholder={dispTr('01/GC')}
-                    maxLength={3}
+                    placeholder={dispTr('01')}
+                    maxLength={8}
                     aria-label="Sol ayak künye numarası"
-                    title="Sol ayak künye numarası (2 hane veya GC)"
+                    title="Sol ayak künye numarası (2 hane)"
                     style={{ flex: '0 0 56px', width: 56, height: 42, textAlign: 'center', fontWeight: 700, letterSpacing: 1, padding: '0 4px' }}
                   />
                 </div>
@@ -620,20 +875,36 @@ export default function BirdForm({
                     <input
                       type="checkbox"
                       checked={f.listFoot === 'right'}
-                      onChange={e => setF({ ...f, listFoot: e.target.checked ? 'right' : '' })}
+                      onChange={e => {
+                        const isRight = e.target.checked
+                        const autoTag = f.sex === 'F' ? 'ANNE' : f.sex === 'M' ? 'BABA' : ''
+                        setF(prev => ({
+                          ...prev,
+                          listFoot: isRight ? 'right' : '',
+                          ...(isRight && !prev.rightNumber && autoTag ? { rightNumber: autoTag } : {})
+                        }))
+                      }}
                       style={{ accentColor: 'var(--accent, #38bdf8)', width: 15, height: 15, cursor: 'pointer' }}
                     />
                     {dispTr('SAĞ AYAK')}
                   </label>
-                  <span className="field-hint" style={{ margin: 0 }}>{dispTr('kendi soyu')}</span>
+                  <span className="field-hint" style={{ margin: 0 }}>{dispTr('kendi soyu (ANNE/BABA)')}</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <CodePicker
                       isColor={true}
                       codes={allKlipsCodes}
+                      db={db}
                       value={f.rightCode || ''}
-                      onChange={v => setF({ ...f, rightCode: v })}
+                      onChange={v => {
+                        const autoTag = f.sex === 'F' ? 'ANNE' : f.sex === 'M' ? 'BABA' : ''
+                        setF(prev => ({
+                          ...prev,
+                          rightCode: v,
+                          rightNumber: prev.rightNumber || autoTag || 'ANNE'
+                        }))
+                      }}
                       onCodesChange={handleKlipsCodesChange}
                       dualMode={showDualKlips}
                       onDualModeChange={setShowDualKlips}
@@ -647,21 +918,33 @@ export default function BirdForm({
                   <input
                     value={f.rightNumber || ''}
                     onChange={setUpper('rightNumber')}
-                    placeholder={dispTr('01/GC')}
-                    maxLength={3}
+                    placeholder={dispTr('ANNE/BABA')}
+                    maxLength={8}
                     aria-label="Sağ ayak künye numarası"
-                    title="Sağ ayak künye numarası (2 hane veya GC)"
-                    style={{ flex: '0 0 56px', width: 56, height: 42, textAlign: 'center', fontWeight: 700, letterSpacing: 1, padding: '0 4px' }}
+                    title="Sağ ayak künye etiketi (ANNE, BABA veya numara)"
+                    style={{ flex: '0 0 68px', width: 68, height: 42, textAlign: 'center', fontWeight: 700, letterSpacing: 0.5, padding: '0 2px', fontSize: 13 }}
                   />
                 </div>
-                {rightSuggest.next && (
-                  <div className="field-hint" style={{ marginTop: 4 }}>
+                <div className="field-hint" style={{ marginTop: 4, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={`btn small ${f.rightNumber === 'ANNE' ? 'primary' : ''}`}
+                    style={{ fontWeight: 700, padding: '2px 8px' }}
+                    onClick={() => setF({ ...f, rightNumber: 'ANNE' })}
+                  >{dispTr('ANNE')}</button>
+                  <button
+                    type="button"
+                    className={`btn small ${f.rightNumber === 'BABA' ? 'primary' : ''}`}
+                    style={{ fontWeight: 700, padding: '2px 8px' }}
+                    onClick={() => setF({ ...f, rightNumber: 'BABA' })}
+                  >{dispTr('BABA')}</button>
+                  {rightSuggest.next && (
                     <button
                       type="button" className="btn small"
                       onClick={() => setF({ ...f, rightNumber: rightSuggest.next })}
-                    >{dispTr(`Sonraki: ${rightSuggest.next}`)}</button>
-                  </div>
-                )}
+                    >{dispTr(`No: ${rightSuggest.next}`)}</button>
+                  )}
+                </div>
               </div>
 
               {/* Seçim yapılmadıysa hangi ayağın kullanılacağı burada yazar. */}
@@ -707,11 +990,42 @@ export default function BirdForm({
                   onChange={e => {
                     const val = e.target.value
                     if (val === '?') {
-                      setF({ ...f, sex: '?', status: 'yavru', line: f.line || 'BİZİM YAVRU' })
+                      setF(prev => ({
+                        ...prev,
+                        sex: '?',
+                        status: 'yavru',
+                        line: prev.line || 'BİZİM YAVRU',
+                        ...(prev.status !== 'yavru' ? {
+                          asiDose1: false,
+                          asiDose2: false,
+                          asiDose1Date: '',
+                          asiDose2Date: ''
+                        } : {})
+                      }))
                     } else if (val === 'M' || val === 'F') {
-                      setF({ ...f, sex: val })
+                      setF(prev => {
+                        const wasChick = prev.status === 'yavru' || prev.sex === '?' || wasOriginallyChick.current
+                        const cleanName = wasChick && isAutoChickName(prev.name) ? '' : prev.name
+                        const autoTag = val === 'F' ? 'ANNE' : 'BABA'
+                        const nextRightNum = prev.rightNumber === 'ANNE' || prev.rightNumber === 'BABA'
+                          ? autoTag
+                          : (prev.rightCode && !prev.rightNumber ? autoTag : prev.rightNumber)
+                        return {
+                          ...prev,
+                          sex: val,
+                          rightNumber: nextRightNum,
+                          ...(wasChick ? {
+                            status: prev.status === 'yavru' ? 'bosta' : prev.status,
+                            name: cleanName,
+                            nestNo: '',
+                            nestNo2: '',
+                            cifthaneNo: '',
+                            fosterParentId: ''
+                          } : {})
+                        }
+                      })
                     } else {
-                      setF({ ...f, sex: '' })
+                      setF(prev => ({ ...prev, sex: '' }))
                     }
                   }}
                 >
@@ -822,12 +1136,273 @@ export default function BirdForm({
               </div>
             )}
           </div>
+          {/* YUVALIK / ÇİFTHANE NUMARASI VE BAKICI KUŞ KARTI */}
+          <div className="field wide" style={{
+            background: 'var(--panel-2)',
+            border: '1px solid var(--line)',
+            borderRadius: 12,
+            padding: '12px 14px',
+            margin: 0
+          }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                {isCifthane ? (
+                  <>
+                    {/* ÇİFTHANE NUMARASI (Yalnızca Çifthane Kümesinde Aktif) */}
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 5, margin: 0, fontWeight: 700, fontSize: 12 }}>
+                          <span>🏠</span>
+                          <span>{dispTr('Çifthane No')}</span>
+                          <span className="tag" style={{ fontSize: 9.5, padding: '1px 6px', background: 'rgba(16, 185, 129, 0.2)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.45)', fontWeight: 700 }}>
+                            {dispTr('Aktif')}
+                          </span>
+                        </label>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <input
+                          value={f.cifthaneNo || ''}
+                          onChange={e => handleCifthaneNoChange(e.target.value)}
+                          placeholder={dispTr('Örn. 01, 02, 03...')}
+                          style={{
+                            flex: 1,
+                            fontSize: 13,
+                            fontWeight: 700,
+                            cursor: 'text'
+                          }}
+                          title={dispTr('Çifthane Numarası')}
+                        />
+                        {f.cifthaneNo && (
+                          <button
+                            type="button"
+                            className="btn small"
+                            style={{ fontSize: 11, padding: '6px 10px' }}
+                            onClick={() => handleCifthaneNoChange('')}
+                            title={dispTr('Temizle')}
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* YUVA NUMARASI (Çifthanede Pasif / Yok) */}
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 5, margin: 0, fontWeight: 700, fontSize: 12 }}>
+                          <span>📦</span>
+                          <span>{dispTr('Yuva No')}</span>
+                          <span className="muted" style={{ fontSize: 10, fontWeight: 500 }}>
+                            ({dispTr('Pasif')})
+                          </span>
+                        </label>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <input
+                          value="—"
+                          disabled
+                          readOnly
+                          style={{
+                            flex: 1,
+                            fontSize: 13,
+                            fontWeight: 700,
+                            opacity: 0.45,
+                            cursor: 'not-allowed',
+                            background: 'rgba(0,0,0,0.25)'
+                          }}
+                          title={dispTr('Çifthane kümesinde yuva no pasiftir, yalnızca Çifthane No kullanılır')}
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* 1. YUVA NUMARASI (MEVCUT YUVALIK) */}
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 5, margin: 0, fontWeight: 700, fontSize: 12 }}>
+                          <span>📦</span>
+                          <span>{dispTr('1. Yuva No')}</span>
+                          <span className="tag" style={{ fontSize: 9.5, padding: '1px 6px', background: 'rgba(56, 189, 248, 0.2)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.45)', fontWeight: 700 }}>
+                            {dispTr('Mevcut')}
+                          </span>
+                        </label>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <input
+                          value={f.nestNo || ''}
+                          onChange={e => handleNestNoChange(e.target.value)}
+                          placeholder={dispTr('Örn. 01, 04...')}
+                          style={{
+                            flex: 1,
+                            fontSize: 13,
+                            fontWeight: 700,
+                            cursor: 'text'
+                          }}
+                          title={dispTr('1. Yuva Numarası')}
+                        />
+                        {f.nestNo && (
+                          <button
+                            type="button"
+                            className="btn small"
+                            style={{ fontSize: 11, padding: '6px 10px' }}
+                            onClick={() => handleNestNoChange('')}
+                            title={dispTr('Temizle')}
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 2. YUVA NUMARASI (YENİ KULUÇKA / FOLLUK) */}
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 5, margin: 0, fontWeight: 700, fontSize: 12 }}>
+                          <span>📦</span>
+                          <span>{dispTr('2. Yuva No')}</span>
+                          <span className="tag" style={{ fontSize: 9.5, padding: '1px 6px', background: 'rgba(250, 204, 21, 0.2)', color: '#facc15', border: '1px solid rgba(250, 204, 21, 0.55)', fontWeight: 700 }}>
+                            {dispTr('Yeni Kuluçka')}
+                          </span>
+                        </label>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <input
+                          value={f.nestNo2 || ''}
+                          onChange={e => handleNestNo2Change(e.target.value)}
+                          placeholder={dispTr('Örn. 12, 14...')}
+                          style={{
+                            flex: 1,
+                            fontSize: 13,
+                            fontWeight: 700,
+                            cursor: 'text'
+                          }}
+                          title={dispTr('2. Yuva Numarası: Yavru büyürken anne farklı bir yuvalığa tekrar yumurtladığında girilir')}
+                        />
+                        {f.nestNo2 && (
+                          <button
+                            type="button"
+                            className="btn small"
+                            style={{ fontSize: 11, padding: '6px 10px' }}
+                            onClick={() => handleNestNo2Change('')}
+                            title={dispTr('Temizle')}
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* BAKICI KUŞ (EVLATLIK / KAYDIRMA YAVRU) */}
+              <div style={{
+                borderTop: '1px solid var(--line)',
+                paddingTop: 10,
+                marginTop: 2
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontWeight: 700, fontSize: 12 }}>
+                    <span>🍼</span>
+                    <span>{dispTr('Bakıcı Çift / Kuş (Altında Büyüdüğü Yuva)')}</span>
+                  </label>
+                  {f.fosterParentId && (
+                    <button
+                      type="button"
+                      className="btn small"
+                      style={{ fontSize: 11, padding: '2px 8px' }}
+                      onClick={() => setF(p => ({ ...p, fosterParentId: '' }))}
+                    >
+                      {dispTr('Kaldır')}
+                    </button>
+                  )}
+                </div>
+                <p className="field-hint" style={{ margin: '0 0 6px 0', fontSize: 11 }}>
+                  {dispTr('Örnek: Siyah klipsli çiftin yumurtaları boş çıktıysa ve altlarına Beyaz klips yavrusu koyduysanız, burada Siyah klipsli kuşu seçin. Her iki kuşun da profilinde "Altında Evlatlık Yavru Var" uyarısı görünecektir.')}
+                </p>
+                <BirdPicker
+                  birds={fosterCandidates}
+                  value={f.fosterParentId || ''}
+                  onChange={v => {
+                    const foster = (db?.birds || []).find(b => b.id === v)
+                    const fosterCoopId = foster ? resolveBirdCoopId(foster, coopOptions) : ''
+                    const fosterCoop = coopOptions.find(c => c.id === fosterCoopId)
+                    const fosterIsCift = isCifthaneCoop(fosterCoop)
+                    const targetCoopId = resolveBirdCoopId(f, coopOptions)
+
+                    // Çifthane yavrusu başka kümesteki çifthanesiz bir kuşa bakıcı bağlayamaz
+                    if (isCifthane && foster && fosterCoopId !== targetCoopId && !fosterIsCift) {
+                      setErr('Çifthane kümesindeki bir yavruya başka kümesteki çifthanesiz kuş bakıcı seçilemez!')
+                      return
+                    }
+
+                    let mateOfFoster = null
+                    for (const p of (db.pairings || [])) {
+                      if (isFormer(p)) continue
+                      if (p.maleId === v) mateOfFoster = (db?.birds || []).find(b => b.id === p.femaleId)
+                      if (p.femaleId === v) mateOfFoster = (db?.birds || []).find(b => b.id === p.maleId)
+                    }
+                    setF(p => {
+                      const fosterNest = fosterIsCift
+                        ? (foster?.cifthaneNo || mateOfFoster?.cifthaneNo || p.cifthaneNo || '')
+                        : (foster?.nestNo || mateOfFoster?.nestNo || p.nestNo || '')
+                      let nextName = p.name
+                      const isChick = p.status === 'yavru'
+                      if (isChick && (!p.name || isAutoChickName(p.name))) {
+                        nextName = fosterNest
+                          ? (fosterIsCift ? `${fosterNest} NOLU ÇİFTHANE YAVRUSU` : `${fosterNest} NOLU YUVALIK YAVRUSU`)
+                          : (foster ? `🍼 ${ringOf(foster)} ALTINDA YAVRU` : '')
+                      }
+                      return {
+                        ...p,
+                        fosterParentId: v,
+                        cifthaneNo: isCifthane ? fosterNest : '',
+                        nestNo: isCifthane ? '' : (fosterIsCift ? '' : (fosterNest || p.nestNo || '')),
+                        name: nextName
+                      }
+                    })
+                  }}
+                  placeholder={dispTr('— Bakıcı Çift / Kuş Seç (Örn. Siyah Klips Çifti) —')}
+                  clearLabel={dispTr('— Bakıcı Yok (Öz Anne/Baba Bakıyor) —')}
+                  title="Bakıcı Çift veya Kuş Seç"
+                  showSex={false}
+                  coops={coopOptions}
+                />
+              </div>
+            </div>
+          </div>
+
           {/* AD VE HAT/SOY — aynı satır, hizalı */}
           <div className="field wide" style={{ margin: 0 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 10 }}>
               <div className="field" style={{ margin: 0, minWidth: 0 }}>
                 <label style={{ textAlign: 'center', display: 'block' }}>{dispTr('Ad (isteğe bağlı)')}</label>
-                <input value={f.name} onChange={setUpper('name')} placeholder={dispTr('Örn. YILDIZ')} />
+                <div style={{ position: 'relative' }}>
+                  <input value={f.name} onChange={setUpper('name')} placeholder={dispTr('Örn. YILDIZ')} />
+                  {f.name && (
+                    <button
+                      type="button"
+                      onClick={() => setF(p => ({ ...p, name: '' }))}
+                      style={{
+                        position: 'absolute',
+                        right: 8,
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'var(--muted)',
+                        fontSize: 16,
+                        cursor: 'pointer',
+                        padding: 4,
+                        lineHeight: 1
+                      }}
+                      title={dispTr('İsmi temizle')}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="field" style={{ margin: 0, minWidth: 0 }}>
                 <label style={{ textAlign: 'center', display: 'block' }}>{dispTr('Hat / soy')}</label>
@@ -845,9 +1420,43 @@ export default function BirdForm({
                   onChange={e => {
                     const st = e.target.value
                     if (st === 'yavru') {
-                      setF({ ...f, status: 'yavru', line: f.line || 'BİZİM YAVRU', sex: f.sex || '?' })
+                      setF(prev => ({
+                        ...prev,
+                        status: 'yavru',
+                        line: prev.line || 'BİZİM YAVRU',
+                        sex: prev.sex || '?',
+                        ...(prev.status !== 'yavru' ? {
+                          asiDose1: false,
+                          asiDose2: false,
+                          asiDose1Date: '',
+                          asiDose2Date: ''
+                        } : {})
+                      }))
                     } else {
-                      setF({ ...f, status: st })
+                      // Kuş yavruluktan çıkarılıp damızlık vb. yapılıyorsa ve üzerinde '04 NOLU YUVALIK YAVRUSU' gibi bir yavru adı kalmışsa temizle.
+                      // Aynı zamanda yuvalık ve çifthane numarası otomatik olarak kalkar (aynı kümeste ama artık yuvada değil).
+                      setF(prev => {
+                        const wasChick = prev.status === 'yavru' || prev.sex === '?' || wasOriginallyChick.current
+                        const cleanName = wasChick && isAutoChickName(prev.name) ? '' : prev.name
+                        const isDam = st === 'damizlik'
+                        return {
+                          ...prev,
+                          status: st,
+                          name: cleanName,
+                          ...(isDam ? {
+                            asiDose1: true,
+                            asiDose2: true,
+                            asiDose1Date: prev.asiDose1Date || '2026-11-12',
+                            asiDose2Date: prev.asiDose2Date || '2026-11-24'
+                          } : {}),
+                          ...(wasChick ? {
+                            nestNo: '',
+                            nestNo2: '',
+                            cifthaneNo: '',
+                            fosterParentId: ''
+                          } : {})
+                        }
+                      })
                     }
                   }}
                 >
@@ -860,6 +1469,126 @@ export default function BirdForm({
               </div>
             </div>
           </div>
+
+          {/* AŞI TAKİBİ (2 DOZ) */}
+          {(() => {
+            const isDamizlikNow = f.status === 'damizlik'
+            const hasMateNow = isMated || Boolean(effectiveMateId)
+            const isChick = isChickBird(f, hasMateNow)
+            const isCompleteLocked = Boolean(
+              (isDamizlikNow || hasMateNow || (!isChick && bird?.id)) &&
+              f.asiDose1 && f.asiDose2
+            )
+
+            return (
+              <div className="field wide" style={{
+                background: f.asiDose1 && f.asiDose2 ? 'rgba(16, 185, 129, 0.08)' : (f.asiDose1 || f.asiDose2 ? 'rgba(245, 158, 11, 0.08)' : 'var(--panel-2)'),
+                border: `1px solid ${f.asiDose1 && f.asiDose2 ? 'rgba(16, 185, 129, 0.35)' : (f.asiDose1 || f.asiDose2 ? 'rgba(245, 158, 11, 0.35)' : 'var(--line)')}`,
+                borderRadius: 8,
+                padding: '10px 14px',
+                marginTop: 4,
+                marginBottom: 4
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 16 }}>💉</span>
+                    <strong style={{ fontSize: 13, color: f.asiDose1 && f.asiDose2 ? '#10b981' : (f.asiDose1 || f.asiDose2 ? '#f59e0b' : 'var(--text)') }}>
+                      {dispTr('Aşı Takibi (2 Doz)')}
+                    </strong>
+                    {isCompleteLocked && (
+                      <span style={{ fontSize: 11.5, color: '#10b981', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <span>🔒</span>
+                        <span>{dispTr('Kilitli')}</span>
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className="tag"
+                    style={{
+                      background: f.asiDose1 && f.asiDose2 ? 'rgba(16, 185, 129, 0.18)' : (f.asiDose1 || f.asiDose2 ? 'rgba(245, 158, 11, 0.18)' : 'rgba(239, 68, 68, 0.18)'),
+                      color: f.asiDose1 && f.asiDose2 ? '#10b981' : (f.asiDose1 || f.asiDose2 ? '#f59e0b' : '#ef4444'),
+                      fontWeight: 800,
+                      fontSize: 11
+                    }}
+                  >
+                    {f.asiDose1 && f.asiDose2
+                      ? dispTr('✅ AŞISI TAMAM')
+                      : (f.asiDose1 ? dispTr('⏳ 1. DOZ YAPILDI') : (f.asiDose2 ? dispTr('⏳ 2. DOZ YAPILDI') : dispTr('⚠️ AŞI BEKLİYOR')))}
+                  </span>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 10 }}>
+                  <label style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderRadius: 6,
+                    background: f.asiDose1 ? 'rgba(16, 185, 129, 0.15)' : 'var(--bg)',
+                    border: `1px solid ${f.asiDose1 ? '#10b981' : 'var(--line)'}`,
+                    cursor: isCompleteLocked ? 'not-allowed' : 'pointer',
+                    opacity: isCompleteLocked ? 0.85 : 1,
+                    fontWeight: f.asiDose1 ? 700 : 500,
+                    fontSize: 13
+                  }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(f.asiDose1)}
+                      disabled={isCompleteLocked}
+                      onChange={e => {
+                        if (isCompleteLocked) return
+                        const ch = e.target.checked
+                        setF(p => ({
+                          ...p,
+                          asiDose1: ch,
+                          asiDose1Date: ch ? (p.asiDose1Date || new Date().toISOString().slice(0, 10)) : ''
+                        }))
+                      }}
+                      style={{ width: 16, height: 16 }}
+                    />
+                    <span>{dispTr('1. Doz Aşı Yapıldı')}</span>
+                  </label>
+
+                  <label style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderRadius: 6,
+                    background: f.asiDose2 ? 'rgba(16, 185, 129, 0.15)' : 'var(--bg)',
+                    border: `1px solid ${f.asiDose2 ? '#10b981' : 'var(--line)'}`,
+                    cursor: isCompleteLocked ? 'not-allowed' : 'pointer',
+                    opacity: isCompleteLocked ? 0.85 : 1,
+                    fontWeight: f.asiDose2 ? 700 : 500,
+                    fontSize: 13
+                  }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(f.asiDose2)}
+                      disabled={isCompleteLocked}
+                      onChange={e => {
+                        if (isCompleteLocked) return
+                        const ch = e.target.checked
+                        setF(p => ({
+                          ...p,
+                          asiDose2: ch,
+                          asiDose2Date: ch ? (p.asiDose2Date || new Date().toISOString().slice(0, 10)) : ''
+                        }))
+                      }}
+                      style={{ width: 16, height: 16 }}
+                    />
+                    <span>{dispTr('2. Doz Aşı Yapıldı')}</span>
+                  </label>
+                </div>
+
+                {isCompleteLocked && (
+                  <div style={{ marginTop: 6, fontSize: 11, color: '#10b981', fontWeight: 600 }}>
+                    {dispTr('🔒 2 doz aşısı tamamlanan kuşlarda aşı durumu kilitlidir, geri alınamaz.')}
+                  </div>
+                )}
+              </div>
+            )
+          })()}
 
           {(db.settings?.loftMode === 'posta' || db.settings?.loftMode === 'hibrit') && (
             <div className="field wide" style={{

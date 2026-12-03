@@ -93,7 +93,7 @@ export async function getCurrentVersionInfo() {
  * Firebase Hosting üzerindeki version.json dosyasını kontrol eder.
  * @returns {Promise<{ hasUpdate: boolean, update?: object, error?: string }>}
  */
-export async function checkForUpdate() {
+export async function checkForUpdate({ manual = false } = {}) {
   if (!Capacitor.isNativePlatform()) {
     return { hasUpdate: false, reason: 'not_native' }
   }
@@ -117,11 +117,13 @@ export async function checkForUpdate() {
       return { hasUpdate: false, error: 'Geçersiz sürüm bilgisi' }
     }
 
-    // Aynı OTA bildiriminin her açılışta tekrar gelmesini engelle.
-    // Kullanıcı kapatırsa ya da uyguladıysa bu buildTime hatırlanır.
-    const already = storedValue(DISMISS_KEY) || storedValue(APPLY_KEY)
-    if (already && String(already) === String(remote.buildTime)) {
-      return { hasUpdate: false, reason: 'dismissed', currentVersion: remote.version }
+    // Otomatik açılışta kullanıcı daha önce "Daha Sonra" dediyse aynı OTA bildirimini tekrar çıkarma.
+    // Elle "Güncellemeleri Denetle" basıldığında ise bu engel yok sayılır.
+    if (!manual) {
+      const dismissed = storedValue(DISMISS_KEY)
+      if (dismissed && String(dismissed) === String(remote.buildTime)) {
+        return { hasUpdate: false, reason: 'dismissed', currentVersion: APP_VERSION }
+      }
     }
 
     // Aktif çalışan sürüm bilgisi

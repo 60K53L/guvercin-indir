@@ -247,6 +247,15 @@ export default function Incubation({
                   <span className="tag" style={{ fontWeight: 700, fontSize: 12, height: 22, borderRadius: 6, background: 'var(--panel-2)', border: '1px solid var(--line)', padding: '0 8px', display: 'inline-flex', alignItems: 'center' }}>
                     🪹 {dispTr(c.nest || 'Folluk No Yok')}
                   </span>
+                  {(c.female?.cifthaneNo || c.male?.cifthaneNo || c.female?.nestNo || c.male?.nestNo) && (() => {
+                    const ciftNo = c.female?.cifthaneNo || c.male?.cifthaneNo
+                    const yuvaNo = c.female?.nestNo || c.male?.nestNo
+                    return (
+                      <span className="tag" style={{ background: 'var(--panel)', border: '1px solid var(--accent)', color: 'var(--accent)', fontWeight: 800, fontSize: 11, height: 22, borderRadius: 6, padding: '0 6px', display: 'inline-flex', alignItems: 'center' }} title={ciftNo ? 'Çifthane Numarası' : 'Yuvalık Numarası'}>
+                        {ciftNo ? `🏠 Çifthane #${ciftNo}` : `📦 Yuva #${yuvaNo}`}
+                      </span>
+                    )
+                  })()}
                   {isIncubating && (
                     <span className="tag" style={{ background: '#fef3c7', color: '#92400e', fontWeight: 600, fontSize: 11, height: 22, borderRadius: 6, padding: '0 6px', display: 'inline-flex', alignItems: 'center' }}>
                       {dispTr(`🥚 Kuluçkada (${Math.min(18, tl?.daysPassed || 1)}. Gün)`)}

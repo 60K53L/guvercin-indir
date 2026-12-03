@@ -8,7 +8,7 @@
  *
  * Kullanım: node scripts/test-version-bump.js
  */
-const { bumpPatch, buildChangelogBlock } = require('./publish-ota.js')
+const { bumpPatch, buildChangelogBlock, extractGitChangelog } = require('./publish-ota.js')
 
 let passed = 0
 let failed = 0
@@ -45,6 +45,12 @@ check('boş anahtar yazılmaz', buildChangelogBlock({ '1.0.2': ['x'] }, '1.0.3',
 const tricky = buildChangelogBlock({ '1.0.1': ['KLİPSSİZ / TANIMSIZ', '"Alıntı" maddesi'] }, '1.0.2', ['KLİPSSİZ / TANIMSIZ', '"Alıntı" maddesi'])
 check('Türkçe harfler korunuyor', tricky.includes('KLİPSSİZ / TANIMSIZ'), true)
 check('iç tırnak kaçışlı yazılıyor', tricky.includes('\\"Alıntı\\" maddesi'), true)
+
+// 4. Git geçmişinden otomatik changelog çıkarabilmeli (unutulma durumunda yedek motor).
+const gitItems = extractGitChangelog('HEAD~5')
+check('git logundan dizi donuyor', Array.isArray(gitItems), true)
+check('git logundan anlamli maddeler cikariyor', gitItems.length > 0, true)
+check('cikarilan maddeler buyuk harf', gitItems.every(i => i === i.toUpperCase()), true)
 
 console.log(`\n${passed + failed} sürüm kuralı denetlendi, ${failed} tanesi başarısız`)
 process.exit(failed ? 1 : 0)

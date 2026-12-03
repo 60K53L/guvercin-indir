@@ -17,7 +17,7 @@ export default function VersionHistoryModal({ onClose, onOpenUpdate, onNotify })
     setChecking(true)
     setCheckResult(null)
     try {
-      const res = await checkForUpdate()
+      const res = await checkForUpdate({ manual: true })
       setChecking(false)
       if (res.hasUpdate && res.update) {
         setCheckResult({ ok: true, text: `Yeni sürüm bulundu: v${res.update.version}` })

@@ -43,6 +43,46 @@ export const STATUS = [
  *  hâlâ damızlıkta/yavru/boşta olanlar üstte kalmalı. */
 export const GIDE_DURUMLAR = ['satildi', 'kacti', 'oldu']
 
+/** Kaçan güvercinler için geri dönüş bekleme süresi: 3 Gün (72 Saat) */
+export const KACTI_GRACE_MS = 3 * 24 * 60 * 60 * 1000
+
+/**
+ * Kuşun kaçtığı ama 3 günlük geri dönüş bekleme süresi içinde olup olmadığını kontrol eder.
+ * Bu süre zarfında kuşun eş bağı bozulmaz, kümesinden tamamen silinmez ve tek tıkla geri alınabilir.
+ */
+export function isKactiPending(b) {
+  if (!b || b.status !== 'kacti' || b.kactiDefinitive) return false
+  if (!b.kactiAt) return false // kactiAt atanmamışsa veya eski kayıtsa kalıcı kaçtı sayılır
+  const diff = Date.now() - new Date(b.kactiAt).getTime()
+  return diff >= 0 && diff < KACTI_GRACE_MS
+}
+
+/** Kaçtı bekleme süresinden kalan saat sayısı (0..72) */
+export function kactiRemainingHours(b) {
+  if (!b || b.status !== 'kacti' || b.kactiDefinitive) return 0
+  if (!b.kactiAt) return 72
+  const diff = Date.now() - new Date(b.kactiAt).getTime()
+  const left = KACTI_GRACE_MS - diff
+  if (left <= 0) return 0
+  return Math.max(1, Math.ceil(left / (1000 * 60 * 60)))
+}
+
+/** Kaçtı bekleme süresi etiketi (Örn: "3 Gün", "2 gün 5 sa", "18 saat") */
+export function kactiRemainingLabel(b) {
+  const hours = kactiRemainingHours(b)
+  if (hours <= 0) return ''
+  if (hours >= 48) {
+    const days = Math.ceil(hours / 24)
+    return `${days} Gün`
+  }
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24)
+    const remH = hours % 24
+    return remH > 0 ? `${days} gün ${remH} sa` : `${days} gün`
+  }
+  return `${hours} saat`
+}
+
 export const statusLabel = v => {
   if (v === 'ucurmalik' || v === 'ucan_kumesi') return 'UÇAN KUŞ'
   return (STATUS.find(s => s.value === v) || {}).label || v
@@ -64,8 +104,16 @@ export const statusFilterOptions = () => {
   return [...active, ...gone]
 }
 
-/** Kuş listede "kalmış" mı: satıldı/kaçtı/öldü → listenin sonuna. */
-export const isGone = b => GIDE_DURUMLAR.includes(b?.status)
+/** Kuş listede "kalmış" mı: satıldı/kesin kaçtı/öldü → listenin sonuna.
+ *  3 günlük bekleme süresindeki kaçan kuşlar sistemden düşürülmez, eşleri bozulmaz! */
+export const isGone = b => {
+  if (!b) return false
+  if (b.status === 'satildi' || b.status === 'oldu') return true
+  if (b.status === 'kacti') {
+    return !isKactiPending(b)
+  }
+  return false
+}
 
 /**
  * Kayıtlarımızda OLMAYAN anne/baba için seçilebilen durumlar.
@@ -175,14 +223,58 @@ export function setGlobalCodeColors(colors) {
 const COLOR_WORDS = [
   // Bileşik ve özel tonlar (önce kontrol edilmeli)
   ['ACIK MAVI', '#7dd3fc'],
+  ['MAVI ACIK', '#7dd3fc'],
   ['KOYU MAVI', '#1d4ed8'],
+  ['MAVI KOYU', '#1d4ed8'],
+  ['NEON MAVI', '#06b6d4'],
+  ['MAVI NEON', '#06b6d4'],
   ['SUTLU KAHVERENGI', '#b58a63'],
   ['SUTLU KAHVE', '#b58a63'],
+  ['KOYU KAHVERENGI', '#583115'],
+  ['KOYU KAHVE', '#583115'],
+  ['KAHVERENGI KOYU', '#583115'],
+  ['KAHVE KOYU', '#583115'],
+  ['ACIK KAHVERENGI', '#b58a63'],
+  ['ACIK KAHVE', '#b58a63'],
+  ['KAHVERENGI ACIK', '#b58a63'],
+  ['KAHVE ACIK', '#b58a63'],
   ['FISTIK YESILI', '#86efac'],
   ['ACIK YESIL', '#86efac'],
+  ['YESIL ACIK', '#86efac'],
   ['KOYU YESIL', '#15803d'],
+  ['YESIL KOYU', '#15803d'],
+  ['NEON YESIL', '#22c55e'],
+  ['YESIL NEON', '#22c55e'],
+  ['SU YESILI', '#10b981'],
+  ['ZUMRUT YESILI', '#047857'],
+  ['NEON SARI', '#eab308'],
+  ['SARI NEON', '#eab308'],
+  ['KOYU SARI', '#b45309'],
+  ['SARI KOYU', '#b45309'],
+  ['ACIK SARI', '#fef08a'],
+  ['SARI ACIK', '#fef08a'],
   ['LIMON', '#facc15'],
+  ['KOYU KIRMIZI', '#881337'],
+  ['KIRMIZI KOYU', '#881337'],
+  ['ACIK KIRMIZI', '#f87171'],
+  ['KIRMIZI ACIK', '#f87171'],
   ['BORDO', '#881337'],
+  ['NEON TURUNCU', '#f97316'],
+  ['TURUNCU NEON', '#f97316'],
+  ['KOYU TURUNCU', '#ea580c'],
+  ['TURUNCU KOYU', '#ea580c'],
+  ['ACIK TURUNCU', '#fed7aa'],
+  ['TURUNCU ACIK', '#fed7aa'],
+  ['NEON PEMBE', '#ec4899'],
+  ['PEMBE NEON', '#ec4899'],
+  ['KOYU PEMBE', '#be185d'],
+  ['PEMBE KOYU', '#be185d'],
+  ['ACIK PEMBE', '#fbcfe8'],
+  ['PEMBE ACIK', '#fbcfe8'],
+  ['KOYU MOR', '#6b21a8'],
+  ['MOR KOYU', '#6b21a8'],
+  ['ACIK MOR', '#d8b4fe'],
+  ['MOR ACIK', '#d8b4fe'],
   ['LILA', '#c084fc'],
   ['ALTIN', '#eab308'],
   ['BRONZ', '#b45309'],
@@ -191,6 +283,10 @@ const COLOR_WORDS = [
   ['KREM', '#fef3c7'],
   ['HAKI', '#65a30d'],
   ['PETROL', '#0e7490'],
+  ['KOYU GRI', '#374151'],
+  ['GRI KOYU', '#374151'],
+  ['ACIK GRI', '#9ca3af'],
+  ['GRI ACIK', '#9ca3af'],
 
   // Standart tek kelime renkler
   ['BEYAZ', '#f4f7fb'],
@@ -244,8 +340,7 @@ export const trSearch = s => foldTr(s).replace(/\s+/g, ' ').trim()
 
 export const PRIMARY_RING_COLORS = [
   'BEYAZ', 'SARI', 'KIRMIZI', 'MAVİ', 'SİYAH', 'YEŞİL',
-  'TURUNCU', 'PEMBE', 'MOR', 'LACİVERT', 'GRİ', 'BEJ',
-  'GÜMÜŞ', 'ALTIN'
+  'TURUNCU', 'PEMBE', 'MOR', 'LACİVERT', 'GÜMÜŞ', 'ALTIN'
 ]
 
 export function ringColor(text) {
@@ -298,18 +393,25 @@ export function ringMatch(text) {
   const t = foldTr(text)
 
   // 0. EN YÜKSEK ÖNCELİK: Kullanıcının ELLE belirlediği renk (settings.codeColors).
-  //    Elle atanmış bir renk, yerleşik renk sözlüğünden ve çift renk
-  //    tespitinden DAİMA önce gelir. Eskiden bu kontrol çift renkten SONRA
-  //    yapılıyordu; bu yüzden "KAHVERENGİ-BEYAZ KLİPS" gibi çift renk
-  //    kodlarına elle atanan renk ekrana hiç yansımıyordu.
+  //    Elle atanmış bir renk tam birebir eşleşmede (örn: "KAHVERENGİ KLİPS" veya "BEYAZ-KIRMIZI KLİPS")
+  //    veya numara ile devam eden künyelerde (örn: "KAHVERENGİ-12") geçerlidir.
+  //    DİKKAT: Tekil bir renk ("KAHVERENGİ"), çift renkli bir kodu ("KAHVERENGİ-LİLA KLİPS") asla tek renk yapamaz!
   {
     const tt = t.replace(/\s+/g, ' ').trim()
     for (const [code, color] of Object.entries(globalCodeColors || {})) {
       if (!color) continue
       const fc = foldTr(code).replace(/\s+/g, ' ').trim()
       if (!fc) continue
-      if (tt === fc || tt.startsWith(fc + '-') || tt.startsWith(fc + ' ')) {
+      // 1. Tam birebir eşleşme (örn: "KAHVERENGİ KLİPS" === "KAHVERENGİ KLİPS" veya bizzat o koda özel renk verildiyse)
+      if (tt === fc || tt === fc + ' KLIPS' || tt + ' KLIPS' === fc) {
         return { kelime: code, color, isDual: false }
+      }
+      // 2. Numara ile devam eden künye kodları (örn: "KAHVERENGİ 12" veya "KAHVERENGİ-12")
+      if (tt.startsWith(fc + ' ') || tt.startsWith(fc + '-')) {
+        const remainder = tt.slice(fc.length + 1).trim()
+        if (/^\d+/.test(remainder)) {
+          return { kelime: code, color, isDual: false }
+        }
       }
     }
   }
@@ -330,7 +432,26 @@ export function ringMatch(text) {
     }
   }
 
-  // 2. Çift renk eşleşmesi (en az iki farklı renk bulundu) -> DAİMA ÇİFT RENK!
+  // 2a. Üç ve daha fazla renk eşleşmesi (örn: KIRMIZI-SARI-SİYAH)
+  if (uniqueColors.length >= 3) {
+    const m1 = uniqueColors[0]
+    const m2 = uniqueColors[1]
+    const m3 = uniqueColors[2]
+    return {
+      kelime: `${m1.word}-${m2.word}-${m3.word}`,
+      color: m1.color,
+      isDual: true,
+      isTriple: true,
+      color1: m1.color,
+      color2: m2.color,
+      color3: m3.color,
+      kelime1: m1.word,
+      kelime2: m2.word,
+      kelime3: m3.word
+    }
+  }
+
+  // 2b. Çift renk eşleşmesi (en az iki farklı renk bulundu) -> DAİMA ÇİFT RENK!
   // globalCodeColors içinde tekil renk bulunsa dahi çift rengin ezilmesi engellenir.
   if (uniqueColors.length >= 2) {
     const m1 = uniqueColors[0]
@@ -339,6 +460,7 @@ export function ringMatch(text) {
       kelime: `${m1.word}-${m2.word}`,
       color: m1.color,
       isDual: true,
+      isTriple: false,
       color1: m1.color,
       color2: m2.color,
       kelime1: m1.word,
@@ -401,8 +523,66 @@ export function ringChip(text) {
     }
   }
 
-  const c1 = m.color1
-  const c2 = m.color2
+  // 3 Renkli (Triple) Rozet: Eşit üç dilimli degrade
+  if (m.isTriple) {
+    let c1 = m.color1
+    let c2 = m.color2
+    let c3 = m.color3
+    if (globalCodeColors && typeof globalCodeColors === 'object') {
+      const f1 = foldTr(m.kelime1)
+      const f2 = foldTr(m.kelime2)
+      const f3 = foldTr(m.kelime3)
+      for (const [k, v] of Object.entries(globalCodeColors)) {
+        if (!v) continue
+        const fk = foldTr(k).replace(/\bKLIPS\b/g, '').trim()
+        if (fk === f1) c1 = v
+        if (fk === f2) c2 = v
+        if (fk === f3) c3 = v
+      }
+    }
+    const ink1 = inkFor(c1)
+    const ink2 = inkFor(c2)
+    const ink3 = inkFor(c3)
+
+    let yazi = ink1
+    let textShadow = undefined
+
+    if (ink1 === ink2 && ink2 === ink3) {
+      yazi = ink1
+    } else {
+      yazi = '#ffffff'
+      textShadow = '0 0 2px #000000, 0 1px 2px #000000, 1px 0 2px #000000, 0 0 4px #000000'
+    }
+
+    return {
+      kelime: m.kelime,
+      isDual: true,
+      isTriple: true,
+      color1: c1,
+      color2: c2,
+      color3: c3,
+      kelime1: m.kelime1,
+      kelime2: m.kelime2,
+      kelime3: m.kelime3,
+      dolgu: `linear-gradient(135deg, ${c1} 0%, ${c1} 33.33%, ${c2} 33.33%, ${c2} 66.66%, ${c3} 66.66%, ${c3} 100%)`,
+      yazi,
+      textShadow,
+      isDark: ink1 === '#ffffff' || ink2 === '#ffffff' || ink3 === '#ffffff'
+    }
+  }
+
+  let c1 = m.color1
+  let c2 = m.color2
+  if (globalCodeColors && typeof globalCodeColors === 'object') {
+    const f1 = foldTr(m.kelime1)
+    const f2 = foldTr(m.kelime2)
+    for (const [k, v] of Object.entries(globalCodeColors)) {
+      if (!v) continue
+      const fk = foldTr(k).replace(/\bKLIPS\b/g, '').trim()
+      if (fk === f1) c1 = v
+      if (fk === f2) c2 = v
+    }
+  }
   const ink1 = inkFor(c1)
   const ink2 = inkFor(c2)
 
@@ -446,19 +626,107 @@ export function isDualCode(text) {
 }
 
 /**
+ * Renk adını sıradan bağımsız kanonik ada indirger.
+ * Örn: "KOYU YEŞİL" ve "YEŞİL KOYU" -> "KOYU YESIL"
+ * "NEON YEŞİL" ve "YEŞİL NEON" -> "NEON YESIL"
+ * "AÇIK YEŞİL" ve "YEŞİL AÇIK" -> "ACIK YESIL"
+ * "YEŞİL" -> "YESIL"
+ */
+export function normalizeSingleColorWord(raw) {
+  if (!raw) return ''
+  const t = foldTr(raw).trim()
+  if (!t) return ''
+
+  // 1. Önce ringMatch ile doğrudan bir renk eşleşmesi var mı?
+  const m = ringMatch(t)
+  if (m && !m.isDual && m.kelime) {
+    const k = foldTr(m.kelime).trim()
+    if (k === 'YESIL KOYU') return 'KOYU YESIL'
+    if (k === 'YESIL NEON') return 'NEON YESIL'
+    if (k === 'YESIL ACIK') return 'ACIK YESIL'
+    if (k === 'MAVI KOYU') return 'KOYU MAVI'
+    if (k === 'MAVI ACIK') return 'ACIK MAVI'
+    if (k === 'SARI KOYU') return 'KOYU SARI'
+    if (k === 'SARI ACIK') return 'ACIK SARI'
+    if (k === 'KIRMIZI KOYU') return 'KOYU KIRMIZI'
+    if (k === 'KIRMIZI ACIK') return 'ACIK KIRMIZI'
+    if (k === 'TURUNCU KOYU') return 'KOYU TURUNCU'
+    if (k === 'TURUNCU ACIK') return 'ACIK TURUNCU'
+    if (k === 'PEMBE KOYU') return 'KOYU PEMBE'
+    if (k === 'PEMBE ACIK') return 'ACIK PEMBE'
+    if (k === 'MOR KOYU') return 'KOYU MOR'
+    if (k === 'MOR ACIK') return 'ACIK MOR'
+    if (k === 'KAHVE KOYU' || k === 'KAHVERENGI KOYU') return 'KOYU KAHVERENGI'
+    if (k === 'KAHVE ACIK' || k === 'KAHVERENGI ACIK') return 'ACIK KAHVERENGI'
+    if (k === 'GRI KOYU') return 'KOYU GRI'
+    if (k === 'GRI ACIK') return 'ACIK GRI'
+    return k
+  }
+
+  // 2. Özel niteleyici kontrolleri (KOYU, ACIK, NEON)
+  const words = t.split(/\s+/).filter(Boolean)
+  if (words.includes('NEON') && words.includes('YESIL')) return 'NEON YESIL'
+  if (words.includes('KOYU') && words.includes('YESIL')) return 'KOYU YESIL'
+  if (words.includes('ACIK') && words.includes('YESIL')) return 'ACIK YESIL'
+  if (words.includes('FISTIK') && words.includes('YESIL')) return 'FISTIK YESILI'
+  if (words.includes('SU') && words.includes('YESIL')) return 'SU YESILI'
+  if (words.includes('ZUMRUT') && words.includes('YESIL')) return 'ZUMRUT YESILI'
+  if (words.includes('YESIL')) return 'YESIL'
+
+  if (words.includes('NEON') && words.includes('SARI')) return 'NEON SARI'
+  if (words.includes('KOYU') && words.includes('SARI')) return 'KOYU SARI'
+  if (words.includes('ACIK') && words.includes('SARI')) return 'ACIK SARI'
+  if (words.includes('SARI')) return 'SARI'
+
+  if (words.includes('NEON') && words.includes('MAVI')) return 'NEON MAVI'
+  if (words.includes('KOYU') && words.includes('MAVI')) return 'KOYU MAVI'
+  if (words.includes('ACIK') && words.includes('MAVI')) return 'ACIK MAVI'
+  if (words.includes('MAVI')) return 'MAVI'
+
+  return t
+}
+
+/**
  * Çift renkler için sıradan bağımsız kanonik anahtar üretir.
  * Örn: BEYAZ-PEMBE ile PEMBE-BEYAZ aynı anahtarı (BEYAZ_PEMBE) üretir.
+ * BEYAZ-NEON YEŞİL ile BEYAZ-YEŞİL KOYU ise FARKLI anahtarlar üretir.
  */
 export function canonicalDualKey(text) {
   if (!text) return ''
-  const m = ringMatch(text)
-  if (m?.isDual && m.kelime1 && m.kelime2) {
-    return sortTr([m.kelime1, m.kelime2]).join('_')
+
+  // 1. Önce tire (-) veya eğik çizgi (/) ile parçalara ayrıştır
+  const clean = trUpper(text)
+    .replace(/\b(KLİPS|KLIPS|BONCUK|HALKA|YÜZÜK|YUZUK)\b/gi, '')
+    .trim()
+
+  const rawParts = clean.split(/[-/]+/).map(p => p.trim()).filter(Boolean)
+  if (rawParts.length >= 2) {
+    const normParts = rawParts.map(normalizeSingleColorWord).filter(Boolean)
+    if (normParts.length === rawParts.length) {
+      return sortTr(normParts).join('_')
+    }
   }
-  const clean = trUpper(text).replace(/\b(KLİPS|KLIPS|BONCUK|HALKA|YÜZÜK|YUZUK)\b/gi, '').trim()
+
+  // 2. Metin içinde renk eşleşmeleri bulunduysa (ringMatch)
+  const m = ringMatch(text)
+  if (m?.isTriple && m.kelime1 && m.kelime2 && m.kelime3) {
+    const c1 = normalizeSingleColorWord(m.kelime1)
+    const c2 = normalizeSingleColorWord(m.kelime2)
+    const c3 = normalizeSingleColorWord(m.kelime3)
+    return sortTr([c1, c2, c3]).join('_')
+  }
+  if (m?.isDual && m.kelime1 && m.kelime2) {
+    const c1 = normalizeSingleColorWord(m.kelime1)
+    const c2 = normalizeSingleColorWord(m.kelime2)
+    return sortTr([c1, c2]).join('_')
+  }
+
   const parts = clean.split(/[-/ ]+/).map(p => p.trim()).filter(Boolean)
   if (parts.length >= 2) {
-    return sortTr([parts[0], parts[1]]).join('_')
+    const normParts = parts.map(normalizeSingleColorWord).filter(Boolean)
+    if (normParts.length >= 2) {
+      return sortTr(normParts).join('_')
+    }
   }
   return clean
 }
@@ -485,71 +753,51 @@ export function findDualColorDuplicate(candidate, existingList) {
 
 /**
  * Bir listedeki tüm mükerrer (düz veya ters sıra) çift renkleri tespit eder.
+ * @param {Array<string>} list - Kontrol edilecek klips listesi
+ * @param {Function} [isDifferentCoopsFn] - İki kodun farklı kümeslerde olup olmadığını belirten fonksiyon.
+ * Farklı kümeslerde olan kodlar mükerrer sayılmaz.
  */
-export function findDuplicateDualCodesInList(list) {
+export function findDuplicateDualCodesInList(list, isDifferentCoopsFn = null) {
   if (!Array.isArray(list)) return []
-  const seen = new Map()
+  const seen = []
   const duplicates = []
   for (const item of list) {
     const raw = String(item || '').trim()
     if (!raw) continue
     const key = canonicalDualKey(raw)
     if (!key) continue
-    if (seen.has(key)) {
-      duplicates.push({ current: raw, existing: seen.get(key) })
+
+    const matching = seen.filter(s => s.key === key)
+    if (matching.length === 0) {
+      seen.push({ raw, key })
+      continue
+    }
+
+    let isDuplicate = false
+    let conflictingExisting = matching[0].raw
+
+    for (const m of matching) {
+      if (trUpper(raw) === trUpper(m.raw)) {
+        isDuplicate = true
+        conflictingExisting = m.raw
+        break
+      }
+      // Farklı kümesler kuralı: Eğer iki kod farklı kümeslerdeyse mükerrer sayılmaz!
+      if (typeof isDifferentCoopsFn === 'function' && isDifferentCoopsFn(raw, m.raw)) {
+        continue
+      }
+      isDuplicate = true
+      conflictingExisting = m.raw
+      break
+    }
+
+    if (isDuplicate) {
+      duplicates.push({ current: raw, existing: conflictingExisting })
     } else {
-      seen.set(key, raw)
+      seen.push({ raw, key })
     }
   }
   return duplicates
-}
-
-/**
- * Veritabanındaki tüm kaynaklardan (settings.codes, settings.singleCodes, settings.dualCodes,
- * settings.rightCodes, settings.leftCodes ve kuşların code/leftCode/rightCode alanlarından)
- * tek ve çift renk klips kodlarını eksiksiz, tekilleştirilmiş ve sıralı olarak çıkarır.
- * Ayarlar ekranı ile Güvercin Ekleme/Düzenleme formundaki klips seçicilerinin
- * birbirine %100 eşit olmasını sağlar.
- */
-export function extractAllRingCodes(db) {
-  if (!db) return { allCodes: [], singleCodes: [], dualCodes: [] }
-  const fromBirds = (Array.isArray(db.birds) ? db.birds : [])
-    .flatMap(b => [b?.code, b?.leftCode, b?.rightCode])
-    .filter(Boolean)
-  const s = db.settings || {}
-  const rawPool = [
-    ...(Array.isArray(s.codes) ? s.codes : []),
-    ...(Array.isArray(s.singleCodes) ? s.singleCodes : []),
-    ...(Array.isArray(s.dualCodes) ? s.dualCodes : []),
-    ...(Array.isArray(s.rightCodes) ? s.rightCodes : []),
-    ...(Array.isArray(s.leftCodes) ? s.leftCodes : []),
-    ...fromBirds
-  ]
-  const isSpecial = c =>
-    c === 'KLİPSSİZ / TANIMSIZ' || c === 'KLİPSSİZ/TANIMSIZ' ||
-    c === 'KÜNYESİZLER' || c === 'ÖLEN / KAÇTI / SATILDI'
-
-  const cleaned = rawPool
-    .map(c => trUpper(String(c || '').trim()).replace(/\bGRI\b/g, 'GRİ').replace(/\bKLIPS\b/g, 'KLİPS'))
-    .filter(c => c && !isSpecial(c))
-
-  const singles = sortTr([...new Set(cleaned.filter(c => !isDualCode(c)))])
-  const dualsList = cleaned.filter(c => isDualCode(c))
-
-  // Çift renklerde mükerrerliği (ters sıralı olanları) tekilleştir
-  const seenDual = new Set()
-  const uniqueDuals = []
-  for (const d of dualsList) {
-    const k = canonicalDualKey(d)
-    if (k && !seenDual.has(k)) {
-      seenDual.add(k)
-      uniqueDuals.push(d)
-    }
-  }
-  const duals = sortTr(uniqueDuals)
-  const allCodes = sortTr([...new Set([...singles, ...duals])])
-
-  return { allCodes, singleCodes: singles, dualCodes: duals }
 }
 
 export const DEFAULT_MED_CATEGORIES = [
@@ -672,13 +920,133 @@ export function mateIdOf(pairing, bird) {
   return pairing.maleId === bird.id ? pairing.femaleId : pairing.femaleId === bird.id ? pairing.maleId : null
 }
 
-/** Kuşun çiftleşme kayıtları: { simdi: [...], eski: [...] } */
-export function matesOf(pairings, bird) {
+/**
+ * Kuşun halihazırdaki mevcut (durum: 'simdi') eşinin kimliğini döner.
+ * Eşlerden biri satılmış, kaçmış veya ölmüşse (isGone) aktif eş sayılmaz.
+ */
+export function currentMateIdOf(pairings, bird, birds = null) {
+  if (!pairings || !bird) return null
+  const birdId = typeof bird === 'string' ? bird : bird.id
+  if (!birdId) return null
+  const p = (pairings || []).find(x => !isFormer(x) && (x.maleId === birdId || x.femaleId === birdId))
+  if (!p) return null
+  const otherId = p.maleId === birdId ? p.femaleId : p.maleId
+  if (!otherId) return null
+  if (birds && Array.isArray(birds)) {
+    const other = birds.find(b => b.id === otherId)
+    if (!other || isGone(other)) return null
+  }
+  return otherId
+}
+
+/**
+ * Bir kuşa yuvalık veya çifthane numarası atandığında varsa hazırda eşi
+ * ve durumu 'yavru' olan yavrularını da aynı yuvaya taşımak için güncellenecek
+ * kuş listesini üretir.
+ *
+ * @param {Object} bird - Yuvalık numarası atanan kuş
+ * @param {Object} db - { birds, pairings }
+ * @returns {Array<Object>} Güncellenecek eş ve yavru kuş nesneleri
+ */
+export function getAffectedFamilyBirdsForNest(bird, db) {
+  if (!bird || !bird.id || !db) return []
+
+  const nestNo = String(bird.nestNo || '').trim()
+  const nestNo2 = String(bird.nestNo2 || '').trim()
+  const cifthaneNo = String(bird.cifthaneNo || '').trim()
+
+  // Kuşun herhangi bir yuvalık veya çifthane no'su yoksa taşıma yapılmaz
+  if (!nestNo && !nestNo2 && !cifthaneNo) return []
+
+  const pairings = db.pairings || []
+  const birds = db.birds || []
+
+  // 1. Hazırda mevcut eşi bul
+  const mateId = currentMateIdOf(pairings, bird)
+  const mate = mateId ? birds.find(b => b.id === mateId) : null
+
+  const affected = []
+
+  // Eşin yuvalık/çifthane numarası farklıysa güncellemeye al (YALNIZCA aynı kümestelerse)
+  const sameCoopMate = mate && (!bird.coopId || !mate.coopId || bird.coopId === mate.coopId)
+  if (sameCoopMate && !isGone(mate)) {
+    const mateNest = String(mate.nestNo || '').trim()
+    const mateNest2 = String(mate.nestNo2 || '').trim()
+    const mateCifthane = String(mate.cifthaneNo || '').trim()
+    const needsNest = nestNo && mateNest !== nestNo
+    const needsNest2 = nestNo2 && mateNest2 !== nestNo2
+    const needsCifthane = cifthaneNo && mateCifthane !== cifthaneNo
+    if (needsNest || needsNest2 || needsCifthane) {
+      affected.push({
+        ...mate,
+        ...(nestNo ? { nestNo } : {}),
+        ...(nestNo2 ? { nestNo2 } : {}),
+        ...(cifthaneNo ? { cifthaneNo } : {}),
+        updatedAt: new Date().toISOString()
+      })
+    }
+  }
+
+  // 2. Durumu 'yavru' olan yavruları bul (SADECE 1. Yuva No / Çifthane No için taşınır;
+  // 2. Yuva No yeni kuluçka için olduğundan mevcut büyüyen yavrular 1. yuvada kalır!)
+  if (nestNo || cifthaneNo) {
+    for (const b of birds) {
+      if (b.id === bird.id || (mateId && b.id === mateId)) continue
+      if (isGone(b)) continue
+
+      // Yalnızca durumu yavru olanlar!
+      if (b.status !== 'yavru') continue
+
+      // KURAL 1: Yavru ebeveynle KESİNLİKLE AYNI KÜMESTE olmalıdır!
+      // Başka kümesteki yavrular anne/babanın yuvasından etkilenemez.
+      if (b.coopId !== bird.coopId) continue
+
+      // KURAL 2: Eğer kuşun mevcut bir eşi varsa (mateId), yavru bu İKİ KUŞUN ORTAK YAVRUSU olmalıdır!
+      // Eski eşlerden olan veya başka babadan/anneden olan yavrular yeni eşin yuvasına BAĞLANMAZ!
+      const isCoupleChick = mateId
+        ? ((b.sireId === bird.id && b.damId === mateId) || (b.damId === bird.id && b.sireId === mateId))
+        : (b.sireId === bird.id || b.damId === bird.id)
+
+      const isFosterChick = (b.fosterParentId === bird.id || (mateId && b.fosterParentId === mateId))
+
+      // Eğer öz yavru başka bir çifte emanet (foster) verilmişse onun yuvası bakıcısına aittir, buraya taşınmaz
+      if (isCoupleChick && b.fosterParentId && b.fosterParentId !== bird.id && b.fosterParentId !== mateId) {
+        continue
+      }
+
+      if (isCoupleChick || isFosterChick) {
+        const bNest = String(b.nestNo || '').trim()
+        const bCifthane = String(b.cifthaneNo || '').trim()
+        const needsNest = nestNo && bNest !== nestNo
+        const needsCifthane = cifthaneNo && bCifthane !== cifthaneNo
+        if (needsNest || needsCifthane) {
+          affected.push({
+            ...b,
+            ...(nestNo ? { nestNo } : {}),
+            ...(cifthaneNo ? { cifthaneNo } : {}),
+            updatedAt: new Date().toISOString()
+          })
+        }
+      }
+    }
+  }
+
+  return affected
+}
+
+/** Kuşun çiftleşme kayıtları: { simdi: [...], eski: [...] }
+ * Eşi satılmış, kaçmış veya ölmüş olan kayıtlar otomatik olarak 'eski' eş konumuna geçer.
+ */
+export function matesOf(pairings, bird, birds = null) {
   const simdi = []
   const rawEski = []
   for (const p of pairings || []) {
     if (!bird || (p.maleId !== bird.id && p.femaleId !== bird.id)) continue
-    if (isFormer(p)) {
+    const otherId = mateIdOf(p, bird)
+    const other = (birds && Array.isArray(birds) && otherId) ? birds.find(b => b.id === otherId) : null
+    const otherGone = other ? isGone(other) : false
+
+    if (isFormer(p) || otherGone) {
       rawEski.push(p)
     } else {
       simdi.push(p)
@@ -804,9 +1172,13 @@ export function compareBirds(a, b) {
   const bc = String(b.code || '').trim().toLocaleUpperCase('tr-TR')
   if (ac !== bc) return ac.localeCompare(bc, 'tr', { sensitivity: 'base' })
 
-  // 3) aynı kod içinde GC başa
-  const ag = String(a.number ?? '').trim().toLocaleUpperCase('tr-TR') === 'GC' ? 0 : 1
-  const bg = String(b.number ?? '').trim().toLocaleUpperCase('tr-TR') === 'GC' ? 0 : 1
+  // 3) aynı kod içinde ANNE / BABA / GC başa
+  const isParentTag = s => {
+    const u = String(s ?? '').trim().toLocaleUpperCase('tr-TR')
+    return u === 'GC' || u === 'ANNE' || u === 'BABA'
+  }
+  const ag = isParentTag(a.number) ? 0 : 1
+  const bg = isParentTag(b.number) ? 0 : 1
   if (ag !== bg) return ag - bg
 
   // 4) numara doğal sıra, sonra cinsiyet (önce DİŞİ, sonra ERKEK).
@@ -845,15 +1217,18 @@ export function parentCompare(tercihEdilenKod) {
     .filter(Boolean)
     .map(k => String(k).trim().toLocaleUpperCase('tr-TR'))
 
-  // Normalize edilmiş hedef isimleri ve renkleri (örn. "TURUNCU KLİPS" -> "TURUNCU")
-  const hedefNorms = hedefler.map(h =>
-    h.replace(/\b(KLİPS|KLIPS|BONCUK|HALKA|MARKA)\b/gi, '').replace(/\s+/g, ' ').trim()
-  ).filter(Boolean)
+  // Normalize edilmiş hedef isimleri ve renkleri (örn. "MAVİ-YEŞİL KLİPS" -> "MAVİ YEŞİL")
+  const cleanNorm = s => String(s || '')
+    .toLocaleUpperCase('tr-TR')
+    .replace(/\b(KLİPS|KLIPS|BONCUK|HALKA|MARKA)\b/gi, '')
+    .replace(/[\s-]+/g, ' ')
+    .trim()
 
+  const hedefNorms = hedefler.map(cleanNorm).filter(Boolean)
   const hedefColors = hedefler.map(h => ringMatch(h)?.kelime).filter(Boolean)
 
   const oncelik = (x) => {
-    if (!x || !hedefler.length) return 1
+    if (!x || !hedefler.length) return 9
 
     // Kuşun tüm olası kodları (sol ayak, sağ ayak, ana kod, tireli parçalar)
     const rawCodes = [
@@ -865,17 +1240,20 @@ export function parentCompare(tercihEdilenKod) {
       x.rightCode && x.rightCode.includes('-') ? x.rightCode.slice(0, x.rightCode.lastIndexOf('-')).trim() : null
     ].filter(Boolean).map(c => String(c).trim().toLocaleUpperCase('tr-TR'))
 
-    const isTarget = rawCodes.some(c => {
-      if (hedefler.includes(c)) return true
-      const cNorm = c.replace(/\b(KLİPS|KLIPS|BONCUK|HALKA|MARKA)\b/gi, '').replace(/\s+/g, ' ').trim()
-      if (hedefNorms.includes(cNorm)) return true
-      if (hedefNorms.some(hn => hn && (cNorm.startsWith(hn) || hn.startsWith(cNorm)))) return true
-      const cColor = ringMatch(c)?.kelime
-      if (cColor && hedefColors.includes(cColor)) return true
-      return false
-    })
+    const rawNorms = rawCodes.map(cleanNorm).filter(Boolean)
 
-    if (!isTarget) return 1
+    // 1. TAM EŞLEŞME: Kod veya normalize renk birebir aynı mı? (örn. MAVİ YEŞİL === MAVİ YEŞİL)
+    const isExact = rawCodes.some(c => hedefler.includes(c)) ||
+      rawNorms.some(cn => hedefNorms.includes(cn))
+
+    // 2. KISMİ EŞLEŞME: Sadece ön renk veya tek parça tutuyor mu? (örn. MAVİ TURUNCU ile MAVİ YEŞİL)
+    const isPartial = !isExact && (
+      rawNorms.some(cn => hedefNorms.some(hn => cn && hn && (cn.startsWith(hn) || hn.startsWith(cn)))) ||
+      rawCodes.some(c => {
+        const cColor = ringMatch(c)?.kelime
+        return cColor && hedefColors.includes(cColor)
+      })
+    )
 
     // Kuşun tüm olası numaraları (sol numara, sağ numara, numara, tireli parçalar)
     const xNums = [
@@ -887,17 +1265,21 @@ export function parentCompare(tercihEdilenKod) {
       x.rightCode && x.rightCode.includes('-') ? x.rightCode.slice(x.rightCode.lastIndexOf('-') + 1).trim() : null
     ].filter(Boolean).map(n => String(n).trim().toLocaleUpperCase('tr-TR'))
 
-    // GC damızlık kontrolü: numara, kod, ad veya ringOf içinde GC geçenler
-    const isGC = xNums.some(n => n === 'GC' || n.includes('GC')) ||
-      (x.name && x.name.toLocaleUpperCase('tr-TR').includes('GC')) ||
-      (x.code && x.code.toLocaleUpperCase('tr-TR').includes('GC')) ||
-      (x.leftCode && x.leftCode.toLocaleUpperCase('tr-TR').includes('GC')) ||
-      (x.rightCode && x.rightCode.toLocaleUpperCase('tr-TR').includes('GC')) ||
-      (typeof ringOf === 'function' && ringOf(x).toLocaleUpperCase('tr-TR').includes('GC'))
+    // GC / ANNE / BABA damızlık kontrolü: numara, kod, ad veya ringOf içinde ebeveyn etiketi geçenler
+    const isGC = xNums.some(n => n === 'GC' || n.includes('GC') || n === 'ANNE' || n === 'BABA') ||
+      (x.name && /\b(GC|ANNE|BABA)\b/i.test(x.name)) ||
+      (x.code && /\b(GC|ANNE|BABA)\b/i.test(x.code)) ||
+      (x.leftCode && /\b(GC|ANNE|BABA)\b/i.test(x.leftCode)) ||
+      (x.rightCode && /\b(GC|ANNE|BABA)\b/i.test(x.rightCode)) ||
+      (typeof ringOf === 'function' && /\b(GC|ANNE|BABA)\b/i.test(ringOf(x)))
 
-    // SADECE seçilen hedef kodun GC damızlıkları en başa çıkar (0);
-    // kalan kuşlar normal compareBirds sıralamasını korur (1).
-    return isGC ? 0 : 1
+    // Kademeli Öncelik (Yalnızca GC damızlıklar en üste taşınır; GC olmayanlar normal sırada kalır):
+    // 0: TAM EŞLEŞEN GC DAMIZLIKLAR (örn. MAVİ-YEŞİL GC)
+    // 1: Kısmi eşleşen GC damızlıklar (örn. MAVİ-TURUNCU GC)
+    // 9: Diğer tüm kuşlar (normal compareBirds sırasına göre dizilir)
+    if (isExact && isGC) return 0
+    if (isPartial && isGC) return 1
+    return 9
   }
 
   return (a, b) => {
@@ -1083,6 +1465,168 @@ export function findCommonAncestors(birds, a, b, depth = 4) {
     }
   }
   return common.sort((x, y) => (x.genA + x.genB) - (y.genA + y.genB))
+}
+
+// -------------------------------------------------- AŞI TAKİP YÖNETİMİ (2 DOZ)
+/**
+ * Bir kuşun yavru olup olmadığını tespit eder (status: 'yavru', cinsiyet: '?',
+ * hat: 'BİZİM YAVRU', ad: '... YAVRUSU', fosterParentId veya GRİ KLİPS gibi yavru klipsleri).
+ */
+export function isChickBird(bird, mateOrPairings = false) {
+  if (!bird) return false
+  let hasMate = false
+  if (typeof mateOrPairings === 'boolean') {
+    hasMate = mateOrPairings
+  } else if (mateOrPairings) {
+    if (typeof mateOrPairings.has === 'function') {
+      const info = mateOrPairings.get(bird.id)
+      hasMate = Boolean(info?.mateBird || info?.mateId)
+    } else if (Array.isArray(mateOrPairings)) {
+      hasMate = mateOrPairings.some(p => !isFormer(p) && (p.maleId === bird.id || p.femaleId === bird.id))
+    }
+  }
+  // KESİN KURAL: Damızlık ya da mevcutta eşi olan kuşlar asla yavru sayılamaz
+  if (bird.status === 'damizlik' || hasMate) return false
+  if (bird.status === 'yavru') return true
+  // Cinsiyeti henüz belli olmayan veya açıkça yavru olanlar (yetişkin durumu yoksa)
+  if (bird.sex === '?' && bird.status !== 'bosta' && bird.status !== 'ucan') return true
+  // Gri klips yalnızca yavru durumundaki kuşlar için geçerlidir
+  if (bird.status !== 'bosta' && bird.status !== 'ucan') {
+    const left = trUpper(bird.leftCode || '')
+    const right = trUpper(bird.rightCode || '')
+    const code = trUpper(bird.code || '')
+    if (left.includes('GRİ') || right.includes('GRİ') || code.includes('GRİ') ||
+        left.includes('GRI') || right.includes('GRI') || code.includes('GRI')) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Güvercin aşı durumu bilgisi döner.
+ * KURAL:
+ * - Damızlık ya da mevcutta eşi olan tüm kuşlar 2 doz aşılandı kabul edilir (asiDose1: true, asiDose2: true).
+ * - Yavru durumlu kuşların aşılarını kullanıcı kendisi ayarlar.
+ * - 2 doz onaylanırsa "Aşısı Tamam / Aşılandı" sayılır.
+ */
+export function getVaccineInfo(bird, pairingsOrMap) {
+  if (!bird) {
+    return {
+      isChick: false,
+      isComplete: false,
+      dose1: false,
+      dose2: false,
+      label: 'Bilinmiyor',
+      statusText: 'Bilinmiyor',
+      shortLabel: '—',
+      badgeClass: 'tag-asi-bilinmiyor',
+      color: '#9ca3af',
+      icon: '💉'
+    }
+  }
+
+  // Aktif eş kontrolü
+  let hasActiveMate = false
+  if (pairingsOrMap) {
+    if (typeof pairingsOrMap.has === 'function') {
+      const info = pairingsOrMap.get(bird.id)
+      hasActiveMate = Boolean(info?.mateBird || info?.mateId)
+    } else if (Array.isArray(pairingsOrMap)) {
+      hasActiveMate = pairingsOrMap.some(p => !isFormer(p) && (p.maleId === bird.id || p.femaleId === bird.id))
+    }
+  }
+
+  const isDamizlik = bird.status === 'damizlik'
+  const isMated = hasActiveMate
+  const isChick = isChickBird(bird, isMated)
+
+  let d1 = bird.asiDose1
+  let d2 = bird.asiDose2
+
+  // KESİN KURAL: Damızlık ya da mevcutta eşi olan tüm kuşlar 2 doz aşılandı olarak işaretlenir
+  if (isDamizlik || isMated) {
+    d1 = true
+    d2 = true
+  } else if (d1 === undefined && d2 === undefined) {
+    if (isChick) {
+      d1 = false
+      d2 = false
+    } else {
+      // Diğer yetişkin kuşlar
+      d1 = true
+      d2 = true
+    }
+  } else {
+    d1 = Boolean(d1)
+    d2 = Boolean(d2)
+  }
+
+  if (d1 && d2) {
+    return {
+      isChick,
+      isDamizlik,
+      isMated,
+      isComplete: true,
+      dose1: true,
+      dose2: true,
+      label: 'AŞISI TAMAM',
+      statusText: 'Aşısı Tamam (2 Doz Yapıldı)',
+      shortLabel: 'AŞILANDI',
+      badgeClass: 'tag-asi-tamam',
+      color: '#10b981',
+      icon: '💉'
+    }
+  }
+
+  if (d1 && !d2) {
+    return {
+      isChick,
+      isDamizlik,
+      isMated,
+      isComplete: false,
+      dose1: true,
+      dose2: false,
+      label: '1. DOZ YAPILDI',
+      statusText: '1. Doz Yapıldı (2. Doz Bekliyor)',
+      shortLabel: '1. DOZ',
+      badgeClass: 'tag-asi-yarim',
+      color: '#f59e0b',
+      icon: '💉'
+    }
+  }
+
+  if (!d1 && d2) {
+    return {
+      isChick,
+      isDamizlik,
+      isMated,
+      isComplete: false,
+      dose1: false,
+      dose2: true,
+      label: '2. DOZ YAPILDI',
+      statusText: '2. Doz Yapıldı (1. Doz Eksik)',
+      shortLabel: '2. DOZ',
+      badgeClass: 'tag-asi-yarim',
+      color: '#f59e0b',
+      icon: '💉'
+    }
+  }
+
+  return {
+    isChick,
+    isDamizlik,
+    isMated,
+    isComplete: false,
+    dose1: false,
+    dose2: false,
+    label: 'AŞI BEKLİYOR',
+    statusText: 'Aşı Yapılmadı (2 Doz Bekliyor)',
+    shortLabel: 'AŞISIZ',
+    badgeClass: 'tag-asi-yok',
+    color: '#ef4444',
+    icon: '💉'
+  }
 }
 
 // -------------------------------------------------- HASTALIK & TEDAVİ YÖNETİMİ
@@ -1334,4 +1878,12 @@ export function analyzeCostumeMating(damTypeId, sireTypeId, damBird = null, sire
     offspring,
     remedyTip
   }
+}
+
+export function isAutoChickName(name) {
+  if (!name) return true
+  const n = String(name).trim()
+  return /\d+\s*(NOLU|NUMARALI)\s*(YUVALIK|ÇİFTHANE|CIFTHANE)\s*YAVRUSU/i.test(n) ||
+    /^YAVRU(\s*[\d#]+|\s*\(.*?\))?$/i.test(n) ||
+    /ALTINDA\s*YAVRU/i.test(n)
 }

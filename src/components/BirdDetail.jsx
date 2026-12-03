@@ -3,10 +3,12 @@ import {
   SEX, statusLabel, ringOf, fmtDate, byId, dispTr,
   parentsOf, childrenOf, siblingsOf, collectOffspring,
   relationshipCoefficient, kinshipPct,
-  matesOf, mateIdOf, isFormer, relationLabel, compareBirds, isGone,
+  matesOf, mateIdOf, currentMateIdOf, isFormer, relationLabel, compareBirds, isGone,
   sharedOffspring,
   treatmentStatusLabel, treatmentDurationDays, todayIso, kb, trUpper,
-  footNumber, listFootOf, externalParentText
+  footNumber, listFootOf, externalParentText,
+  isKactiPending, kactiRemainingLabel, kactiRemainingHours,
+  getVaccineInfo, isChickBird
 } from '../lib.js'
 import { normalizeBird } from '../schema.js'
 import { fitFontSize } from '../fitText.js'
@@ -17,7 +19,7 @@ import {
   publishWidths,
   subscribeWidths
 } from '../birdRowsWidths.js'
-import { coopList, resolveBirdCoopId } from '../coops.js'
+import { coopList, resolveBirdCoopId, isCifthaneCoop } from '../coops.js'
 import Pedigree from './Pedigree.jsx'
 import PostaPedigreeModal from './PostaPedigreeModal.jsx'
 import Ring from './Ring.jsx'
@@ -52,12 +54,15 @@ function parentChipStyle(text) {
 export default function BirdDetail({
   bird, db, allDb, coops, activeCoop, onBack, onPrevBird, prevBird, onEdit, onDelete, onUpsert, onNotify,
   onOpenBird, onUpsertPairing, onRemovePairing,
-  onUpsertTreatment, onRemoveTreatment
+  onUpsertTreatment, onRemoveTreatment,
+  onBirdReturned, onBirdDefinitiveKacti
 }) {
   const [tab, setTab] = useState('kimlik')
   const [assigning, setAssigning] = useState(false)
   const [assignDurum, setAssignDurum] = useState('simdi')
   const [pickingChick, setPickingChick] = useState(null)
+  const [pickingFosterKid, setPickingFosterKid] = useState(false)
+  const [pickingFosterParent, setPickingFosterParent] = useState(false)
   const [expandedPairChicks, setExpandedPairChicks] = useState({})
   const [showFciModal, setShowFciModal] = useState(false)
   const [editingTreatment, setEditingTreatment] = useState(null)
@@ -79,9 +84,21 @@ export default function BirdDetail({
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
   }, [bird?.id])
 
+  // Aşı doz butonlarında anlık (optimistik) tepki
+  const [localVaccine, setLocalVaccine] = useState(null)
+  useEffect(() => {
+    setLocalVaccine(null)
+  }, [bird?.id, bird?.asiDose1, bird?.asiDose2, bird?.asiDose1Date, bird?.asiDose2Date])
+
+  const effectiveBird = useMemo(() => {
+    if (!bird) return null
+    return localVaccine ? { ...bird, ...localVaccine } : bird
+  }, [bird, localVaccine])
+
   const coopOptions = coops && coops.length ? coops : coopList(db)
   const currentCoopId = resolveBirdCoopId(bird, coopOptions)
   const currentCoop = coopOptions.find(c => c.id === currentCoopId) || activeCoop || coopOptions[0]
+  const isCifthane = useMemo(() => isCifthaneCoop(currentCoop), [currentCoop])
   // Aile bağları kümesle sınırlanmaz: eş, yavru ve ebeveynler başka kümesde
   // olsa da detay ekranında görünür. Liste ve seçiciler ise `db` (kümes
   // görünümü) üzerinden çalışmaya devam eder.
@@ -91,13 +108,105 @@ export default function BirdDetail({
     ? coopOptions.find(c => c.id === pendingCoopId) || null
     : null
 
+  const [moveFamilyWithCoop, setMoveFamilyWithCoop] = useState(true)
+  const [targetCifthaneNo, setTargetCifthaneNo] = useState('')
+
+  const currentMate = useMemo(() => {
+    if (!bird?.id) return null
+    const mateId = currentMateIdOf(relationDb?.pairings || db?.pairings, bird)
+    return mateId ? (relationDb?.birds || db?.birds || []).find(b => b.id === mateId) : null
+  }, [bird?.id, relationDb, db])
+
+  useEffect(() => {
+    if (pendingCoopId) {
+      const initNest = bird.cifthaneNo || currentMate?.cifthaneNo || ''
+      setTargetCifthaneNo(initNest)
+    }
+  }, [pendingCoopId, bird.cifthaneNo, currentMate?.cifthaneNo])
+
+  const currentChicks = useMemo(() => {
+    if (!bird?.id) return []
+    const allBirds = relationDb?.birds || db?.birds || []
+    const mateId = currentMate?.id
+    return allBirds.filter(b => {
+      if (b.id === bird.id || b.id === mateId) return false
+      if (isGone(b)) return false
+      if (b.status !== 'yavru') return false
+      if (b.coopId !== bird.coopId) return false
+      const isCoupleChick = mateId
+        ? ((b.sireId === bird.id && b.damId === mateId) || (b.damId === bird.id && b.sireId === mateId))
+        : (b.sireId === bird.id || b.damId === bird.id)
+      const isFoster = (b.fosterParentId === bird.id || (mateId && b.fosterParentId === mateId))
+      if (isCoupleChick && b.fosterParentId && b.fosterParentId !== bird.id && b.fosterParentId !== mateId) return false
+      return isCoupleChick || isFoster
+    })
+  }, [bird?.id, bird?.coopId, currentMate, relationDb, db])
+
   const confirmCoopChange = async () => {
     if (!pendingCoopId || !pendingCoop) return
     const target = pendingCoop
     setPendingCoopId('')
     try {
-      await onUpsert({ ...bird, coopId: target.id })
-      onNotify?.(`Kuş ${target.name} kümesine taşındı`)
+      const isTargetCifthane = isCifthaneCoop(target)
+      const baseCoopId = target.id
+      const finalCifthaneNo = isTargetCifthane
+        ? String(targetCifthaneNo || bird.cifthaneNo || currentMate?.cifthaneNo || '').trim()
+        : ''
+      const cleanFosterOnMove = (bObj) => {
+        if (!isTargetCifthane || !bObj.fosterParentId || bObj.status !== 'yavru') return {}
+        const fp = (allDb?.birds || db.birds || []).find(x => x.id === bObj.fosterParentId)
+        if (!fp) return { fosterParentId: '' }
+        const fpCoopId = resolveBirdCoopId(fp, coopOptions)
+        const fpIsCift = isCifthaneCoop(coopOptions.find(c => c.id === fpCoopId))
+        if (fpCoopId !== baseCoopId && !fpIsCift) {
+          return {
+            fosterParentId: '',
+            ...(/ALTINDA\s*YAVRU/i.test(bObj.name || '') ? { name: '' } : {})
+          }
+        }
+        return {}
+      }
+
+      // Ana kuş
+      const updatedBird = {
+        ...bird,
+        coopId: baseCoopId,
+        cifthaneNo: finalCifthaneNo,
+        ...cleanFosterOnMove(bird),
+        ...(isTargetCifthane ? { nestNo: '', nestNo2: '' } : {})
+      }
+      await onUpsert(updatedBird)
+
+      let movedCount = 0
+      if (moveFamilyWithCoop) {
+        // Eşi taşı
+        if (currentMate) {
+          await onUpsert({
+            ...currentMate,
+            coopId: baseCoopId,
+            cifthaneNo: finalCifthaneNo,
+            ...(isTargetCifthane ? { nestNo: '', nestNo2: '' } : {})
+          })
+          movedCount++
+        }
+        // Yavruları taşı
+        for (const ch of currentChicks) {
+          await onUpsert({
+            ...ch,
+            coopId: baseCoopId,
+            cifthaneNo: finalCifthaneNo,
+            ...cleanFosterOnMove(ch),
+            ...(isTargetCifthane ? { nestNo: '', nestNo2: '' } : {})
+          })
+          movedCount++
+        }
+      }
+
+      const parts = []
+      if (currentMate && moveFamilyWithCoop) parts.push('eşi')
+      if (currentChicks.length > 0 && moveFamilyWithCoop) parts.push(`${currentChicks.length} yavrusu`)
+      const familyMsg = parts.length ? ` (${parts.join(' ve ')} ile)` : ''
+      onNotify?.(`✅ Kuş${familyMsg} ${target.name} kümesine taşındı!`)
     } catch (err) {
       onNotify?.(`Taşıma hatası: ${err.message || err}`, 'err')
     }
@@ -193,8 +302,43 @@ export default function BirdDetail({
       })
     }
 
-    return { p, kids, grandkids, sibs, siblingGroups, desc, mates, formerMates, line, damOutside, sireOutside }
-  }, [bird, relationDb])
+    const norm = (v) => {
+      const s = String(v ?? '').trim()
+      return /^\d+$/.test(s) ? String(parseInt(s, 10)).padStart(2, '0') : s
+    }
+    const mateId = currentMate?.id || ''
+    const birdCifthane = isCifthane ? norm(bird.cifthaneNo || currentMate?.cifthaneNo) : ''
+
+    const fosterKids = relationDb.birds.filter(b => {
+      if (b.status !== 'yavru' || isGone(b)) return false
+      // Kendi öz yavrusuna evlatlık bakamaz (öz anne/baba evlatlık sayılamaz)
+      if (b.sireId === bird.id || b.damId === bird.id) return false
+
+      // 1. Doğrudan bu kuşa veya eşine evlatlık verilmişse (Çifthane çakışması varsa hariç)
+      if (b.fosterParentId === bird.id || (mateId && b.fosterParentId === mateId)) {
+        const bCoopId = resolveBirdCoopId(b, coopOptions)
+        const bIsCift = isCifthaneCoop(coopOptions.find(c => c.id === bCoopId))
+        if (bIsCift && norm(b.cifthaneNo) && bCoopId !== currentCoopId && !isCifthane) {
+          return false
+        }
+        return true
+      }
+      // 2. Çifthane kümesinde: SADECE AYNI ÇİFTHANE KÜMESİNDEYSE ve bu çifthanedeyse ama öz yavrusu değilse
+      if (isCifthane && birdCifthane) {
+        const bCoopId = resolveBirdCoopId(b, coopOptions)
+        if (bCoopId === currentCoopId && b.cifthaneNo) {
+          const bCifthane = norm(b.cifthaneNo)
+          if (birdCifthane === bCifthane) {
+            const isOwn = (bird.sex === 'M' && b.sireId === bird.id) || (bird.sex === 'F' && b.damId === bird.id)
+            if (!isOwn) return true
+          }
+        }
+      }
+      return false
+    }).sort(compareBirds)
+
+    return { p, kids, grandkids, sibs, siblingGroups, desc, mates, formerMates, line, damOutside, sireOutside, fosterKids }
+  }, [bird, relationDb, currentMate])
 
   useEffect(() => {
     if (!bird && onBack) {
@@ -211,7 +355,7 @@ export default function BirdDetail({
     )
   }
 
-  const { p, kids, grandkids, sibs, siblingGroups, desc, mates, formerMates, line, damOutside, sireOutside } = data
+  const { p, kids, grandkids, sibs, siblingGroups, desc, mates, formerMates, line, damOutside, sireOutside, fosterKids } = data
   // Yavrular ekranı ortaktır: başka kümesde yaşayan yavru da listede kalır.
   // Yalnızca rozetle "başka kümede" olduğu belirtilir.
   const otherCoopKids = kids.filter(k =>
@@ -451,6 +595,24 @@ export default function BirdDetail({
               </h2>
               <div className="bird-hero-sub">
                 <span className={`tag ${bird.sex === '?' || (!bird.sex && bird.status === 'yavru') ? 'yavru' : (bird.sex || '')}`}>{dispTr(SEX[bird.sex] || (bird.status === 'yavru' ? 'YAVRU' : '—'))}</span> · {dispTr(statusLabel(bird.status))}
+                {(() => {
+                  const vInfo = getVaccineInfo(effectiveBird, allDb?.pairings || db?.pairings)
+                  return (
+                    <span
+                      className="tag"
+                      style={{
+                        background: vInfo.isComplete ? 'rgba(16, 185, 129, 0.18)' : vInfo.dose1 ? 'rgba(245, 158, 11, 0.18)' : 'rgba(239, 68, 68, 0.18)',
+                        color: vInfo.color,
+                        fontWeight: 800,
+                        border: `1px solid ${vInfo.color}50`,
+                        marginLeft: 6
+                      }}
+                      title={dispTr(`Aşı Durumu: ${vInfo.statusText}`)}
+                    >
+                      {vInfo.isComplete ? '✅ 💉' : '💉'} {dispTr(vInfo.label)}
+                    </span>
+                  )
+                })()}
                 {activeBirdTreatments.length > 0 && (
                   <span
                     className="tag"
@@ -536,6 +698,156 @@ export default function BirdDetail({
           </div>
         </div>
 
+        {/* Kaçtı - 3 Günlük Geri Dönüş Bekleme Süresi (Grace Period) Paneli */}
+        {isKactiPending(bird) && (
+          <div
+            style={{
+              margin: '12px 16px 0',
+              padding: '12px 16px',
+              borderRadius: 8,
+              background: 'rgba(245, 158, 11, 0.18)',
+              border: '2px solid rgba(245, 158, 11, 0.7)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ fontSize: 24 }}>🕊️</span>
+              <div>
+                <strong style={{ color: '#fbbf24', fontSize: 14, display: 'block' }}>
+                  {dispTr('BU GÜVERCİN KAÇTI (3 GÜNLÜK GERİ DÖNÜŞ BEKLEMESİNDE)')}
+                </strong>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {dispTr(`Eş bağı ve yuvası korunmaktadır. Kalan Geri Alma Süresi: ${kactiRemainingLabel(bird)}`)}
+                </span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {onBirdReturned && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{
+                    background: '#10b981',
+                    color: '#fff',
+                    borderColor: '#10b981',
+                    fontWeight: 800
+                  }}
+                  onClick={() => {
+                    if (confirm(`${ringOf(bird)} için "Geri Geldi" onaylansın mı? Eski durumu ve eş bağı aynen geri yüklenecektir.`)) {
+                      onBirdReturned(bird.id)
+                    }
+                  }}
+                >
+                  ↺ {dispTr('Geri Geldi (Geri Al)')}
+                </button>
+              )}
+              {onBirdDefinitiveKacti && (
+                <button
+                  type="button"
+                  className="btn danger"
+                  style={{ fontSize: 12 }}
+                  onClick={() => {
+                    if (confirm(`${ringOf(bird)} bekleme süresi dolmadan kesin olarak sistemden düşürülsün ve eş bağı eski yapılsın mı?`)) {
+                      onBirdDefinitiveKacti(bird.id)
+                    }
+                  }}
+                >
+                  ✕ {dispTr('Kesin Kaçtı (Düşür)')}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Evlatlık Yavru / Bakıcı Kuş Unutmayı Önleyen Uyarı Paneli */}
+        {fosterKids.length > 0 && (
+          <div
+            style={{
+              margin: '12px 16px 0',
+              padding: '10px 14px',
+              borderRadius: 8,
+              background: 'rgba(234, 179, 8, 0.15)',
+              border: '1px solid rgba(234, 179, 8, 0.45)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 20 }}>🍼</span>
+              <div>
+                <strong style={{ color: '#facc15', fontSize: 13, display: 'block' }}>
+                  {dispTr('DİKKAT: BU KUŞUN / ÇİFTİN ALTINDA EVLATLIK YAVRU BÜYÜYOR')}
+                </strong>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {dispTr(`Emanet yavru sayısı: ${fosterKids.length} adet`)}
+                </span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {fosterKids.map(fk => (
+                <button
+                  key={fk.id}
+                  type="button"
+                  className="btn small"
+                  style={{ background: '#facc1520', color: '#facc15', borderColor: '#facc1550', fontWeight: 700 }}
+                  onClick={() => onOpenBird(fk.id)}
+                >
+                  {dispTr(fk.code || fk.name || ringOf(fk))} ›
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {bird.fosterParentId && (() => {
+          const fp = (allDb?.birds || db.birds || []).find(b => b.id === bird.fosterParentId)
+          return (
+            <div
+              style={{
+                margin: '12px 16px 0',
+                padding: '10px 14px',
+                borderRadius: 8,
+                background: 'rgba(168, 85, 247, 0.15)',
+                border: '1px solid rgba(168, 85, 247, 0.45)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 20 }}>🍼</span>
+                <div>
+                  <strong style={{ color: '#c084fc', fontSize: 13, display: 'block' }}>
+                    {dispTr('BU YAVRU BAŞKA KUŞUN ALTINDA (EVLATLIK) BÜYÜYOR')}
+                  </strong>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    {dispTr('Genetik anne ve babası soy ağacında kayıtlıdır.')}
+                  </span>
+                </div>
+              </div>
+              {fp && (
+                <button
+                  type="button"
+                  className="btn small"
+                  style={{ background: '#c084fc20', color: '#c084fc', borderColor: '#c084fc50', fontWeight: 700 }}
+                  onClick={() => onOpenBird(fp.id)}
+                >
+                  {dispTr(`Bakıcı: ${ringOf(fp)}`)} ›
+                </button>
+              )}
+            </div>
+          )
+        })()}
+
         {/* Belirgin ayırıcı çizgi */}
         <div className="detail-tabs-divider" />
 
@@ -610,6 +922,89 @@ export default function BirdDetail({
                   </dd>
                 </div>
 
+                {/* Yuvalık / Çifthane No */}
+                <div>
+                  <dt>{dispTr(isCifthane ? 'Çifthane No' : 'Yuvalık No')}</dt>
+                  <dd style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    {isCifthane ? (
+                      bird.cifthaneNo ? (
+                        <span className="tag" style={{ background: 'var(--panel-2)', border: '1px solid var(--accent)', color: 'var(--accent)', fontWeight: 800, fontSize: 13, padding: '2px 10px' }}>
+                          🏠 #{bird.cifthaneNo}
+                        </span>
+                      ) : (
+                        <span className="muted">—</span>
+                      )
+                    ) : (
+                      <>
+                        {bird.nestNo ? (
+                          <span className="tag" style={{ background: 'var(--panel-2)', border: '1px solid rgba(56, 189, 248, 0.45)', color: '#38bdf8', fontWeight: 800, fontSize: 13, padding: '2px 10px' }} title={dispTr('1. Yuva No')}>
+                            📦 #{bird.nestNo}
+                          </span>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                        {bird.nestNo2 && (
+                          <span className="tag" style={{ background: 'var(--panel-2)', border: '1px solid rgba(250, 204, 21, 0.55)', color: '#facc15', fontWeight: 800, fontSize: 13, padding: '2px 10px' }} title={dispTr('2. Yuva No (Yeni Kuluçka)')}>
+                            📦 2. Yuva: #{bird.nestNo2}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </dd>
+                </div>
+
+                {/* Bakıcı Kuş (Evlatlık / Başka Kuşun Altındaysa veya Yavruysa) */}
+                {(bird.status === 'yavru' || bird.sex === '?' || bird.fosterParentId) && (
+                  <div>
+                    <dt>{dispTr('Bakıcı Kuş')}</dt>
+                    <dd style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      {bird.fosterParentId ? (() => {
+                        const fp = (allDb?.birds || db.birds || []).find(b => b.id === bird.fosterParentId)
+                        return fp ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn small"
+                              style={{
+                                background: 'rgba(168, 85, 247, 0.15)',
+                                color: '#c084fc',
+                                borderColor: 'rgba(168, 85, 247, 0.4)',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                              onClick={() => onOpenBird(fp.id)}
+                              title={dispTr('Bakıcı Kuş Profiline Git')}
+                            >
+                              🍼 {dispTr(ringOf(fp))} ›
+                            </button>
+                            <button
+                              type="button"
+                              className="btn small"
+                              style={{ background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', borderColor: 'rgba(239, 68, 68, 0.4)' }}
+                              onClick={async () => {
+                                await onUpsert({ ...bird, fosterParentId: '' })
+                                onNotify('Bakıcı bağı kaldırıldı')
+                              }}
+                              title={dispTr('Bakıcıyı Kaldır')}
+                            >
+                              ✕
+                            </button>
+                          </>
+                        ) : <span className="muted">{dispTr('Kayıttan silinmiş')}</span>
+                      })() : (
+                        <button
+                          type="button"
+                          className="btn small"
+                          style={{ background: 'rgba(168, 85, 247, 0.15)', color: '#c084fc', borderColor: 'rgba(168, 85, 247, 0.4)', fontWeight: 700 }}
+                          onClick={() => setPickingFosterParent(true)}
+                        >
+                          {dispTr('🍼 + Bakıcı Kuş Ata')}
+                        </button>
+                      )}
+                    </dd>
+                  </div>
+                )}
+
                 {/* 6. Durum */}
                 <div>
                   <dt>{dispTr('Durum')}</dt>
@@ -624,6 +1019,167 @@ export default function BirdDetail({
                     )}
                   </dd>
                 </div>
+
+                {/* 7. Aşı Takibi (2 Doz) */}
+                {(() => {
+                  const vInfo = getVaccineInfo(effectiveBird, allDb?.pairings || db?.pairings)
+                  return (
+                    <div>
+                      <dt>{dispTr('Aşı Takibi')}</dt>
+                      <dd style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span
+                            className="tag"
+                            style={{
+                              background: vInfo.isComplete ? 'rgba(16, 185, 129, 0.18)' : vInfo.dose1 ? 'rgba(245, 158, 11, 0.18)' : 'rgba(239, 68, 68, 0.18)',
+                              color: vInfo.color,
+                              fontWeight: 800,
+                              fontSize: 12,
+                              border: `1px solid ${vInfo.color}60`,
+                              padding: '2px 8px'
+                            }}
+                          >
+                            {vInfo.isComplete ? '✅ 💉' : '💉'} {dispTr(vInfo.statusText)}
+                          </span>
+                        </div>
+
+                        {/* Hızlı Doz Onay Butonları */}
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+                          {(() => {
+                            const isChick = vInfo.isChick || isChickBird(effectiveBird, allDb?.pairings || db?.pairings)
+                            // Kilit Kuralı: YALNIZCA 2 dozu tamamlanmış YETİŞKİN kuşlarda butonlar kilitlidir.
+                            // Yavru kuşlarda (gri klips yavrular vb.) kilit devrede değildir; kullanıcı dozları serbestçe onaylayabilir!
+                            const isLocked = !isChick && Boolean(vInfo.isComplete)
+                            return (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn small"
+                                  style={{
+                                    background: vInfo.dose1 ? '#10b98125' : 'var(--panel-2)',
+                                    color: vInfo.dose1 ? '#10b981' : 'var(--muted)',
+                                    borderColor: vInfo.dose1 ? '#10b98160' : 'rgba(255,255,255,0.15)',
+                                    fontWeight: 700,
+                                    fontSize: 11.5,
+                                    padding: '3px 8px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    cursor: isLocked ? 'default' : 'pointer',
+                                    opacity: isLocked ? 0.9 : 1
+                                  }}
+                                  onClick={async (e) => {
+                                    e?.stopPropagation?.()
+                                    if (isLocked) {
+                                      onNotify?.('🔒 2 doz aşısı tamamlanan yetişkin kuşlarda aşı kaydı kilitlidir, geri alınamaz.')
+                                      return
+                                    }
+                                    const nextD1 = !vInfo.dose1
+                                    const d1Date = nextD1 ? (effectiveBird.asiDose1Date || todayIso()) : ''
+                                    const optimistic = {
+                                      asiDose1: nextD1,
+                                      asiDose2: vInfo.dose2,
+                                      asiDose1Date: d1Date,
+                                      asiDose2Date: effectiveBird.asiDose2Date || ''
+                                    }
+                                    setLocalVaccine(optimistic)
+                                    const updated = {
+                                      ...bird,
+                                      ...optimistic,
+                                      coopId: bird.coopId || currentCoopId,
+                                      cifthaneNo: bird.cifthaneNo || '',
+                                      nestNo: bird.nestNo || '',
+                                      nestNo2: bird.nestNo2 || ''
+                                    }
+                                    try {
+                                      await onUpsert(updated)
+                                      onNotify?.(nextD1 ? '💉 1. Doz Aşı Onaylandı' : '1. Doz Aşı Kaldırıldı')
+                                    } catch (err) {
+                                      setLocalVaccine(null)
+                                      onNotify?.('Aşı kaydedilirken hata oluştu: ' + (err.message || err), 'err')
+                                    }
+                                  }}
+                                  title={isLocked ? dispTr('2 doz aşısı tamamlanan yetişkin kuşlarda aşı kilitlidir, geri alınamaz') : dispTr('1. Doz aşıyı onayla')}
+                                >
+                                  <span>{vInfo.dose1 ? '✅' : '⚪'}</span>
+                                  <span>{dispTr('1. Doz')}</span>
+                                  {effectiveBird.asiDose1Date && <span style={{ fontSize: 10.5, opacity: 0.85 }}>({fmtDate(effectiveBird.asiDose1Date)})</span>}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  className="btn small"
+                                  style={{
+                                    background: vInfo.dose2 ? '#10b98125' : 'var(--panel-2)',
+                                    color: vInfo.dose2 ? '#10b981' : 'var(--muted)',
+                                    borderColor: vInfo.dose2 ? '#10b98160' : 'rgba(255,255,255,0.15)',
+                                    fontWeight: 700,
+                                    fontSize: 11.5,
+                                    padding: '3px 8px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    cursor: isLocked ? 'default' : 'pointer',
+                                    opacity: isLocked ? 0.9 : 1
+                                  }}
+                                  onClick={async (e) => {
+                                    e?.stopPropagation?.()
+                                    if (isLocked) {
+                                      onNotify?.('🔒 2 doz aşısı tamamlanan yetişkin kuşlarda aşı kaydı kilitlidir, geri alınamaz.')
+                                      return
+                                    }
+                                    const nextD2 = !vInfo.dose2
+                                    const d2Date = nextD2 ? (effectiveBird.asiDose2Date || todayIso()) : ''
+                                    const optimistic = {
+                                      asiDose1: vInfo.dose1,
+                                      asiDose2: nextD2,
+                                      asiDose1Date: effectiveBird.asiDose1Date || '',
+                                      asiDose2Date: d2Date
+                                    }
+                                    setLocalVaccine(optimistic)
+                                    const updated = {
+                                      ...bird,
+                                      ...optimistic,
+                                      coopId: bird.coopId || currentCoopId,
+                                      cifthaneNo: bird.cifthaneNo || '',
+                                      nestNo: bird.nestNo || '',
+                                      nestNo2: bird.nestNo2 || ''
+                                    }
+                                    try {
+                                      await onUpsert(updated)
+                                      onNotify?.(nextD2 ? (vInfo.dose1 ? '🎉 2. Doz Onaylandı · AŞISI TAMAMLANDI!' : '💉 2. Doz Aşı Onaylandı') : '2. Doz Aşı Kaldırıldı')
+                                    } catch (err) {
+                                      setLocalVaccine(null)
+                                      onNotify?.('Aşı kaydedilirken hata oluştu: ' + (err.message || err), 'err')
+                                    }
+                                  }}
+                                  title={isLocked ? dispTr('2 doz aşısı tamamlanan yetişkin kuşlarda aşı kilitlidir, geri alınamaz') : dispTr('2. Doz aşıyı onayla')}
+                                >
+                                  <span>{vInfo.dose2 ? '✅' : '⚪'}</span>
+                                  <span>{dispTr('2. Doz')}</span>
+                                  {effectiveBird.asiDose2Date && <span style={{ fontSize: 10.5, opacity: 0.85 }}>({fmtDate(effectiveBird.asiDose2Date)})</span>}
+                                </button>
+
+                                {vInfo.isComplete && !isChick && (
+                                  <span style={{ color: '#10b981', fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                    <span>🔒</span>
+                                    <span>{dispTr('Aşısı Tamamlandı (Kilitli)')}</span>
+                                  </span>
+                                )}
+                                {vInfo.isComplete && isChick && (
+                                  <span style={{ color: '#10b981', fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                    <span>✅</span>
+                                    <span>{dispTr('Aşısı Tamamlandı')}</span>
+                                  </span>
+                                )}
+                              </>
+                            )
+                          })()}
+                        </div>
+                      </dd>
+                    </div>
+                  )
+                })()}
 
                 {/* Klipsler ve Ek Bilgiler */}
                 {bird.leftCode && (
@@ -1131,6 +1687,24 @@ export default function BirdDetail({
               <BirdRows birds={grandkids} db={relationDb} coops={coops} activeCoopId={activeCoopId} onOpen={onOpenBird} empty="" widthGroup="yavru" />
             </div>
           )}
+
+          <div className="panel" style={{ marginTop: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+              <h3 style={{ margin: 0 }}>{dispTr('Baktığı Evlatlık Yavrular')} ({fosterKids.length})</h3>
+              <button
+                type="button"
+                className="btn small"
+                style={{ background: 'rgba(234, 179, 8, 0.18)', color: '#facc15', borderColor: 'rgba(234, 179, 8, 0.45)', fontWeight: 700 }}
+                onClick={() => setPickingFosterKid(true)}
+              >
+                {dispTr('🍼 + Altına Evlatlık Yavru Koy')}
+              </button>
+            </div>
+            <p className="hint">
+              {dispTr('Bu kuşun altına büyütmesi için emanet edilen evlatlık yavrular. Yavruların genetik anne/babası soy kütüğünde korunur.')}
+            </p>
+            <BirdRows birds={fosterKids} db={relationDb} coops={coops} activeCoopId={activeCoopId} onOpen={onOpenBird} empty="Bu kuşun altında şu an kayıtlı bir evlatlık yavru bulunmuyor." widthGroup="yavru" />
+          </div>
         </>
       )}
 
@@ -1240,6 +1814,58 @@ export default function BirdDetail({
               {dispTr('Kuşun eşi, yavruları ve ebeveynleriyle soy bağı korunur; bu kuşun detayında ve onların detayında görünmeye devam eder. Diğer kümesin kuşları yalnızca o kümesin listelerinde ve seçicilerinde görünür. Tedavi ve aşı kayıtları kuşla birlikte yeni kümeste görünür. Kuş kaydı silinmez.')}
             </div>
 
+            {(currentMate || currentChicks.length > 0) && (
+              <label style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 10,
+                padding: '10px 12px',
+                background: 'rgba(56, 189, 248, 0.08)',
+                border: '1px solid rgba(56, 189, 248, 0.3)',
+                borderRadius: 10,
+                cursor: 'pointer',
+                marginTop: 12
+              }}>
+                <input
+                  type="checkbox"
+                  checked={moveFamilyWithCoop}
+                  onChange={e => setMoveFamilyWithCoop(e.target.checked)}
+                  style={{ marginTop: 2, transform: 'scale(1.15)', cursor: 'pointer' }}
+                />
+                <div style={{ fontSize: 13, lineHeight: 1.4 }}>
+                  <span style={{ fontWeight: 700, color: '#38bdf8' }}>
+                    {dispTr('Ailesi de birlikte taşınsın (Eşi ve yavruları)')}
+                  </span>
+                  <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }}>
+                    {currentMate && <div>👫 {dispTr('Eşi')}: <b>{dispTr(currentMate.name || ringOf(currentMate))}</b></div>}
+                    {currentChicks.length > 0 && <div>🍼 {dispTr('Yavruları')}: <b>{currentChicks.length} {dispTr('yavru')}</b></div>}
+                  </div>
+                </div>
+              </label>
+            )}
+
+            {isCifthaneCoop(pendingCoop) && (
+              <div style={{
+                marginTop: 12,
+                padding: '10px 12px',
+                background: 'rgba(16, 185, 129, 0.08)',
+                border: '1px solid rgba(16, 185, 129, 0.3)',
+                borderRadius: 10
+              }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5, marginBottom: 6, color: '#34d399' }}>
+                  <span>🏠</span>
+                  <span>{dispTr('Hedef Çifthane No')}</span>
+                </label>
+                <input
+                  value={targetCifthaneNo}
+                  onChange={e => setTargetCifthaneNo(e.target.value)}
+                  placeholder={dispTr('Örn. 01, 08, 09...')}
+                  style={{ width: '100%', fontSize: 13, fontWeight: 700 }}
+                  title={dispTr('Kuşun ve ailesinin yerleştirileceği çifthane kafes numarası')}
+                />
+              </div>
+            )}
+
             <div className="form-actions" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 }}>
               <button
                 type="button"
@@ -1256,6 +1882,112 @@ export default function BirdDetail({
                 onClick={confirmCoopChange}
               >
                 {dispTr('Evet, Kümesi Değiştir')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 🍼 Bakıcı Kuşun Altına Evlatlık Yavru Koy Modalı */}
+      {pickingFosterKid && (
+        <div
+          className="overlay"
+          style={{ zIndex: 95 }}
+          onMouseDown={e => e.target === e.currentTarget && setPickingFosterKid(false)}
+        >
+          <div className="modal" style={{ maxWidth: 480 }}>
+            <div className="modal-head">
+              <h2>{dispTr('ALTINA EVLATLIK YAVRU KOY')}</h2>
+              <button className="x" onClick={() => setPickingFosterKid(false)} aria-label="Kapat">×</button>
+            </div>
+            <p className="hint">
+              <b>{dispTr(bird.name || ringOf(bird))}</b> {dispTr('kuşunun/çiftinin altına emanet edilecek yavruyu seçin. Yavrunun gerçek soy bağı korunur.')}
+            </p>
+            <div style={{ marginTop: 14 }}>
+              <BirdPicker
+                birds={(allDb?.birds || db.birds || []).filter(b => b.status === 'yavru' && b.id !== bird.id && !isGone(b) && b.sireId !== bird.id && b.damId !== bird.id)}
+                value=""
+                onChange={async (kidId) => {
+                  if (!kidId) return
+                  const kid = (allDb?.birds || db.birds || []).find(b => b.id === kidId)
+                  if (!kid) return
+                  const kidCoopId = resolveBirdCoopId(kid, coopOptions)
+                  const kidIsCift = isCifthaneCoop(coopOptions.find(c => c.id === kidCoopId))
+                  if (kidIsCift && (kid.cifthaneNo || '').trim() && kidCoopId !== currentCoopId && !isCifthane) {
+                    onNotify?.('⚠️ Çifthane kümesindeki bu yavruya farklı kümesteki çifthanesiz bir kuş bakıcı atanamaz.', 'err')
+                    return
+                  }
+                  setPickingFosterKid(false)
+                  await onUpsert({
+                    ...kid,
+                    fosterParentId: bird.id,
+                    ...(isCifthane
+                      ? { cifthaneNo: bird.cifthaneNo || kid.cifthaneNo || '', nestNo: '', nestNo2: '' }
+                      : (kidIsCift ? {} : { nestNo: bird.nestNo || kid.nestNo || '', cifthaneNo: '' }))
+                  })
+                  onNotify?.(`🍼 ${ringOf(kid)} yavrusu, ${ringOf(bird)} altına emanet edildi!`)
+                }}
+                placeholder={dispTr('— Emanet Edilecek Yavruyu Seç —')}
+                title="Evlatlık Yavru Seç"
+                coops={coopOptions}
+              />
+            </div>
+            <div className="form-actions" style={{ marginTop: 16 }}>
+              <button type="button" className="btn" style={{ width: '100%' }} onClick={() => setPickingFosterKid(false)}>
+                {dispTr('Vazgeç')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 🍼 Yavruya Bakıcı Kuş Ata Modalı */}
+      {pickingFosterParent && (
+        <div
+          className="overlay"
+          style={{ zIndex: 95 }}
+          onMouseDown={e => e.target === e.currentTarget && setPickingFosterParent(false)}
+        >
+          <div className="modal" style={{ maxWidth: 480 }}>
+            <div className="modal-head">
+              <h2>{dispTr('YAVRUYA BAKICI KUŞ ATA')}</h2>
+              <button className="x" onClick={() => setPickingFosterParent(false)} aria-label="Kapat">×</button>
+            </div>
+            <p className="hint">
+              <b>{dispTr(bird.name || ringOf(bird))}</b> {dispTr('yavrusunu büyütecek bakıcı kuşu (örneğin yumurtası boş olan çifti) seçin.')}
+            </p>
+            <div style={{ marginTop: 14 }}>
+              <BirdPicker
+                birds={(allDb?.birds || db.birds || []).filter(b => b.status !== 'yavru' && b.id !== bird.id && !isGone(b))}
+                value={bird.fosterParentId || ''}
+                onChange={async (parentId) => {
+                  if (!parentId) return
+                  const parent = (allDb?.birds || db.birds || []).find(b => b.id === parentId)
+                  if (!parent) return
+                  const pCoopId = resolveBirdCoopId(parent, coopOptions)
+                  const pIsCift = isCifthaneCoop(coopOptions.find(c => c.id === pCoopId))
+                  if (isCifthane && (bird.cifthaneNo || '').trim() && pCoopId !== currentCoopId && !pIsCift) {
+                    onNotify?.('⚠️ Çifthane kümesindeki bu yavruya farklı kümesteki çifthanesiz bir kuş bakıcı atanamaz.', 'err')
+                    return
+                  }
+                  setPickingFosterParent(false)
+                  await onUpsert({
+                    ...bird,
+                    fosterParentId: parent.id,
+                    ...(isCifthane
+                      ? { cifthaneNo: (pIsCift ? parent.cifthaneNo : '') || bird.cifthaneNo || '', nestNo: '', nestNo2: '' }
+                      : (pIsCift ? { cifthaneNo: '' } : { nestNo: parent.nestNo || bird.nestNo || '', cifthaneNo: '' }))
+                  })
+                  onNotify?.(`🍼 ${ringOf(bird)} yavrusuna bakıcı atandı: ${ringOf(parent)}`)
+                }}
+                placeholder={dispTr('— Bakıcı Kuşu Seç —')}
+                title="Bakıcı Kuş Seç"
+                coops={coopOptions}
+              />
+            </div>
+            <div className="form-actions" style={{ marginTop: 16 }}>
+              <button type="button" className="btn" style={{ width: '100%' }} onClick={() => setPickingFosterParent(false)}>
+                {dispTr('Vazgeç')}
               </button>
             </div>
           </div>

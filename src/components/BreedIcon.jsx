@@ -1,6 +1,5 @@
-import React from 'react'
 import { trUpper } from '../lib.js'
-import { PIGEON_BODY_D, PIGEON_WING_D, PIGEON_BIB_D, PIGEON_EYE } from './pigeonVectorPath.js'
+import { PIGEON_BODY_D, PIGEON_WING_D, PIGEON_EYE } from './pigeonVectorPath.js'
 
 /**
  * 22 Orijinal Güvercin Irk & Renk Varyasyonu Tanımları

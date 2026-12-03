@@ -7,7 +7,7 @@
  */
 
 import { emptyDb, migrate, normalizeBird } from '../src/schema.js'
-import { externalParentText } from '../src/lib.js'
+import { externalParentText, getAffectedFamilyBirdsForNest, isAutoChickName } from '../src/lib.js'
 
 let passed = 0
 let failed = 0
@@ -1169,6 +1169,351 @@ console.log('\n28) İlaç & Aşı Kategorileri ve Kategori Bazlı Filtreleme')
   const activeCodes = [...new Set(testBirds.filter(b => !isGone(b)).map(b => b.code).filter(Boolean))]
   check('Aktif künye filtre kodlarında MOR KLİPS (satılmış) yer almaz', !activeCodes.includes('MOR KLİPS'))
   check('Aktif künye filtre kodları BEYAZ ve YEŞİL içerir', activeCodes.includes('BEYAZ KLİPS') && activeCodes.includes('YEŞİL KLİPS'))
+}
+
+console.log('\n28) Kuşa yuvalık no atandığında eş ve yavru durumundaki yavruların taşınması')
+{
+  const father = { id: 'f1', coopId: 'coop1', sex: 'M', status: 'damizlik', nestNo: '04', cifthaneNo: '01' }
+  const mother = { id: 'm1', coopId: 'coop1', sex: 'F', status: 'damizlik', nestNo: '', cifthaneNo: '' }
+  const chick1 = { id: 'c1', coopId: 'coop1', status: 'yavru', sireId: 'f1', damId: 'm1', nestNo: '', cifthaneNo: '' }
+  const grownKid = { id: 'g1', coopId: 'coop1', status: 'damizlik', sireId: 'f1', damId: 'm1', nestNo: '08' } // Büyümüş yavru
+  const fosterOutKid = { id: 'fo1', coopId: 'coop1', status: 'yavru', sireId: 'f1', damId: 'm1', fosterParentId: 'other_bird' } // Başka kuşa evlatlık
+  const fosterInKid = { id: 'fi1', coopId: 'coop1', status: 'yavru', sireId: 'x1', damId: 'x2', fosterParentId: 'f1', nestNo: '' } // Bu kuşun baktığı evlatlık
+  const deadKid = { id: 'dk1', coopId: 'coop1', status: 'oldu', sireId: 'f1', damId: 'm1', nestNo: '' } // Ölü yavru
+  const otherCoopChick = { id: 'occ', coopId: 'coop2', status: 'yavru', sireId: 'f1', damId: 'm1', nestNo: '' } // Başka kümesteki yavru
+  const exPartnerChick = { id: 'epc', coopId: 'coop1', status: 'yavru', sireId: 'f_other', damId: 'm1', nestNo: '' } // Eski eşten yavru
+
+  const testDb = {
+    birds: [father, mother, chick1, grownKid, fosterOutKid, fosterInKid, deadKid, otherCoopChick, exPartnerChick],
+    pairings: [
+      { id: 'p1', maleId: 'f1', femaleId: 'm1', durum: 'simdi' }
+    ]
+  }
+
+  const affected = getAffectedFamilyBirdsForNest(father, testDb)
+
+  check('Hazırda eşi (anne) etkilendi', affected.some(b => b.id === 'm1'))
+  check('Eşin yeni nestNo değeri 04', affected.find(b => b.id === 'm1')?.nestNo === '04')
+  check('Eşin yeni cifthaneNo değeri 01', affected.find(b => b.id === 'm1')?.cifthaneNo === '01')
+
+  check('Durumu yavru olan ve bu çiftin öz yavrusu (c1) etkilendi', affected.some(b => b.id === 'c1'))
+  check('Öz yavrunun nestNo değeri 04', affected.find(b => b.id === 'c1')?.nestNo === '04')
+
+  check('Durumu yavru olan evlatlık yavru (fi1) etkilendi', affected.some(b => b.id === 'fi1'))
+  check('Evlatlık yavrunun nestNo değeri 04', affected.find(b => b.id === 'fi1')?.nestNo === '04')
+
+  check('Büyümüş (damızlık olmuş) yavru ETKİLENMEDİ', !affected.some(b => b.id === 'g1'))
+  check('Başka çifte emanet verilmiş öz yavru ETKİLENMEDİ', !affected.some(b => b.id === 'fo1'))
+  check('Ölen yavru ETKİLENMEDİ', !affected.some(b => b.id === 'dk1'))
+  check('Başka kümeste olan yavru (occ) ETKİLENMEDİ', !affected.some(b => b.id === 'occ'))
+  check('Eski/farklı eşten olan yavru (epc) ETKİLENMEDİ', !affected.some(b => b.id === 'epc'))
+
+  // 2. Yuva No (nestNo2) senaryosu: Anne kuş yeni kuluçka için 2. yuvalığa yumurtladığında
+  const motherWithNest2 = { id: 'm1', coopId: 'coop1', sex: 'F', status: 'damizlik', nestNo: '04', nestNo2: '12' }
+  const affectedNest2 = getAffectedFamilyBirdsForNest(motherWithNest2, testDb)
+  check('2. yuva no girildiğinde eş (baba) etkilenir', affectedNest2.some(b => b.id === 'f1'))
+  check('Eşe 2. yuva no (12) kopyalanır', affectedNest2.find(b => b.id === 'f1')?.nestNo2 === '12')
+  check('2. yuva no girildiğinde mevcut yavru (c1) 2. yuvaya TAŞINMAZ (1. yuvada kalır)', affectedNest2.find(b => b.id === 'c1')?.nestNo2 !== '12')
+
+  // Yuvalık ve çifthane no boş olan kuş
+  const emptyNestBird = { id: 'f2', coopId: 'coop1', nestNo: '', cifthaneNo: '', nestNo2: '' }
+  check('Yuvalık no atanmamışsa liste boş', getAffectedFamilyBirdsForNest(emptyNestBird, testDb).length === 0)
+}
+
+// 24) Yavru yavruluktan çıktığında (cinsiyet veya durum seçildiğinde) yuva numarası temizlenir
+{
+  console.log('\n24) Yavru yavruluktan çıktığında yuvalık no temizlenir')
+  check('isAutoChickName: 04 NOLU YUVALIK YAVRUSU otomatik addır', isAutoChickName('04 NOLU YUVALIK YAVRUSU'))
+  check('isAutoChickName: 08 NUMARALI ÇİFTHANE YAVRUSU otomatik addır', isAutoChickName('08 NUMARALI ÇİFTHANE YAVRUSU'))
+  check('isAutoChickName: YAVRU #3 otomatik addır', isAutoChickName('YAVRU #3'))
+  check('isAutoChickName: KANATLI ŞAMPİYON özel addır', !isAutoChickName('KANATLI ŞAMPİYON'))
+
+  // Simüle edilen form geçiş mantığı
+  const chick = {
+    id: 'chick1',
+    status: 'yavru',
+    sex: '?',
+    nestNo: '04',
+    nestNo2: '',
+    cifthaneNo: '08',
+    fosterParentId: 'foster1',
+    name: '04 NOLU YUVALIK YAVRUSU'
+  }
+
+  // Cinsiyet 'F' seçildiğinde
+  const wasChick = chick.status === 'yavru' || chick.sex === '?'
+  const adultFemale = {
+    ...chick,
+    sex: 'F',
+    ...(wasChick ? {
+      status: chick.status === 'yavru' ? 'bosta' : chick.status,
+      name: isAutoChickName(chick.name) ? '' : chick.name,
+      nestNo: '',
+      nestNo2: '',
+      cifthaneNo: '',
+      fosterParentId: ''
+    } : {})
+  }
+
+  check('Yavruya DİŞİ seçildiğinde status boşta olur', adultFemale.status === 'bosta')
+  check('Yavruya DİŞİ seçildiğinde nestNo temizlenir', adultFemale.nestNo === '')
+  check('Yavruya DİŞİ seçildiğinde cifthaneNo temizlenir', adultFemale.cifthaneNo === '')
+  check('Yavruya DİŞİ seçildiğinde fosterParentId temizlenir', adultFemale.fosterParentId === '')
+  check('Yavruya DİŞİ seçildiğinde otomatik yavru adı temizlenir', adultFemale.name === '')
+
+  // Durum 'ucurmalik' (uçan kuş) seçildiğinde
+  const adultFlyer = {
+    ...chick,
+    status: 'ucurmalik',
+    ...(wasChick ? {
+      name: isAutoChickName(chick.name) ? '' : chick.name,
+      nestNo: '',
+      nestNo2: '',
+      cifthaneNo: '',
+      fosterParentId: ''
+    } : {})
+  }
+  check('Yavru uçan kuş yapıldığında nestNo temizlenir', adultFlyer.nestNo === '')
+  check('Yavru uçan kuş yapıldığında cifthaneNo temizlenir', adultFlyer.cifthaneNo === '')
+}
+
+// ============================================================
+// 32) Eşi satılan, kaçan veya ölen kuşlar eşten otomatik ayrılır
+// ============================================================
+{
+  console.log('\n32) Eşi satılan, kaçan veya ölen kuşlar eşten otomatik ayrılır (eski eş konumuna geçer)')
+  const { matesOf, currentMateIdOf } = await import('../src/lib.js')
+
+  const maleAlive = { id: 'm_alive', sex: 'M', status: 'damizlik' }
+  const femaleSold = { id: 'f_sold', sex: 'F', status: 'satildi' }
+  const femaleDead = { id: 'f_dead', sex: 'F', status: 'oldu' }
+  const femaleFled = { id: 'f_fled', sex: 'F', status: 'kacti' }
+  const femaleAlive = { id: 'f_alive', sex: 'F', status: 'damizlik' }
+
+  const birds = [maleAlive, femaleSold, femaleDead, femaleFled, femaleAlive]
+  const pairings = [
+    { id: 'p_sold', maleId: 'm_alive', femaleId: 'f_sold', durum: 'simdi' },
+    { id: 'p_alive', maleId: 'm_alive', femaleId: 'f_alive', durum: 'simdi' }
+  ]
+
+  // 1. migrate ile test
+  const migrated = migrate({ birds, pairings })
+  const pSoldMigrated = migrated.pairings.find(p => p.id === 'p_sold')
+  const pAliveMigrated = migrated.pairings.find(p => p.id === 'p_alive')
+
+  check('migrate: Satılan eşle olan çiftleşme otomatik durum: eski olur', pSoldMigrated.durum === 'eski')
+  check('migrate: Canlı eşle olan çiftleşme durum: simdi olarak korunur', pAliveMigrated.durum === 'simdi')
+
+  // 2. matesOf ile test
+  const mates = matesOf(pairings, maleAlive, birds)
+  check('matesOf: Satılan eş mevcut eşler (simdi) arasında yer almaz', !mates.simdi.some(p => p.id === 'p_sold'))
+  check('matesOf: Satılan eş eski eşler (eski) arasında listelenir', mates.eski.some(p => p.id === 'p_sold'))
+  check('matesOf: Canlı eş mevcut eşler (simdi) arasında listelenir', mates.simdi.some(p => p.id === 'p_alive'))
+
+  // 3. currentMateIdOf ile test
+  const mateId = currentMateIdOf([pairings[0]], maleAlive, birds)
+  check('currentMateIdOf: Eşi satılmış kuşa currentMateIdOf null döner', mateId === null)
+}
+
+// ============================================================
+// 33) 3 Renkli Klipsler (Tri-Color Ring Chip & Canonical Key)
+// ============================================================
+{
+  console.log('\n33) 3 Renkli Klipsler (ringMatch, ringChip, canonicalDualKey)')
+  const { ringMatch, ringChip, canonicalDualKey, isDualCode } = await import('../src/lib.js')
+
+  const code = 'KIRMIZI-SARI-SİYAH KLİPS'
+  const m = ringMatch(code)
+  check('ringMatch: 3 renkli klips eşleşti', m !== null)
+  check('ringMatch: isDual true', m?.isDual === true)
+  check('ringMatch: isTriple true', m?.isTriple === true)
+  check('ringMatch: kelime KIRMIZI-SARI-SIYAH', m?.kelime === 'KIRMIZI-SARI-SIYAH')
+
+  const chip = ringChip(code)
+  check('ringChip: rozet üretildi', chip !== null)
+  check('ringChip: 3 parçalı gradyan dolgu', chip?.dolgu?.includes('33.33%') && chip?.dolgu?.includes('66.66%'))
+  check('ringChip: yazı rengi tanımlı', Boolean(chip?.yazi))
+  check('ringChip: koyu/açık karışımında textShadow var', Boolean(chip?.textShadow))
+
+  check('isDualCode: 3 renkli kod için true', isDualCode(code) === true)
+
+  const k1 = canonicalDualKey('KIRMIZI-SARI-SİYAH KLİPS')
+  const k2 = canonicalDualKey('SARI-SİYAH-KIRMIZI KLİPS')
+  check('canonicalDualKey: sıradan bağımsız aynı anahtar', k1 === k2 && k1.includes('KIRMIZI') && k1.includes('SARI') && k1.includes('SIYAH'))
+}
+
+// ============================================================
+// 34) Kaçtı Durumu 3 Günlük Geri Dönüş Bekleme Süresi (Grace Period)
+// ============================================================
+{
+  console.log('\n34) Kaçtı Durumu 3 Günlük Geri Dönüş Bekleme Süresi (Grace Period)')
+  const { isKactiPending, kactiRemainingHours, kactiRemainingLabel, isGone } = await import('../src/lib.js')
+
+  const now = Date.now()
+  const recentEscape = {
+    id: 'b_esc',
+    status: 'kacti',
+    kactiAt: new Date(now - 1000 * 60 * 60 * 2).toISOString(), // 2 saat önce kaçtı
+    prevStatus: 'damizlik'
+  }
+
+  check('isKactiPending: 2 saat önce kaçan kuş beklemede (true)', isKactiPending(recentEscape) === true)
+  check('isGone: 2 saat önce kaçan kuş sistemden düşmez (false)', isGone(recentEscape) === false)
+  check('kactiRemainingHours: Kalan saat ~70', kactiRemainingHours(recentEscape) >= 69 && kactiRemainingHours(recentEscape) <= 71)
+  check('kactiRemainingLabel: 3 Gün rozeti üretir', kactiRemainingLabel(recentEscape) === '3 Gün')
+
+  const expiredEscape = {
+    id: 'b_old_esc',
+    status: 'kacti',
+    kactiAt: new Date(now - 1000 * 60 * 60 * 75).toISOString(), // 75 saat önce kaçtı (3 günü geçti)
+    prevStatus: 'damizlik'
+  }
+  check('isKactiPending: 75 saat önce kaçan kuşun süresi doldu (false)', isKactiPending(expiredEscape) === false)
+  check('isGone: Süresi dolan kaçan kuş sistemden düşer (true)', isGone(expiredEscape) === true)
+  check('kactiRemainingHours: Süresi dolanın kalan saati 0', kactiRemainingHours(expiredEscape) === 0)
+
+  const definitiveEscape = {
+    id: 'b_def_esc',
+    status: 'kacti',
+    kactiAt: new Date(now - 1000 * 60 * 60 * 2).toISOString(),
+    kactiDefinitive: true // Kullanıcı erken düşürdü
+  }
+  check('isKactiPending: Kesin kaçtı işaretlenen kuş beklemede sayılmaz (false)', isKactiPending(definitiveEscape) === false)
+  check('isGone: Kesin kaçtı işaretlenen kuş sistemden düşer (true)', isGone(definitiveEscape) === true)
+}
+
+// ============================================================
+// 35) Aşı Takip Yönetimi (Mevcut Kuşlar Aşılı, Yeni Yavrular 2 Doz)
+// ============================================================
+{
+  console.log('\n35) Aşı Takip Yönetimi (Mevcut Kuşlar Aşılı, Yeni Yavrular 2 Doz)')
+  const { getVaccineInfo } = await import('../src/lib.js')
+  const { migrate } = await import('../src/schema.js')
+
+  // 1. Mevcut yetişkin kuş (aşı alanı tanımsız) -> Aşısı Tamam
+  const existingAdult = { id: 'adult_1', status: 'damizlik' }
+  const adultInfo = getVaccineInfo(existingAdult)
+  check('Mevcut damızlık aşıları yapıldı kabul edilir', adultInfo.isComplete === true && adultInfo.label === 'AŞISI TAMAM')
+
+  // 2. Yeni girilen yavru (aşı alanı tanımsız) -> Aşı Bekliyor
+  const newChick = { id: 'chick_1', status: 'yavru' }
+  const chickInfo = getVaccineInfo(newChick)
+  check('Yeni yavru varsayılan olarak aşı bekliyor', chickInfo.isComplete === false && chickInfo.label === 'AŞI BEKLİYOR')
+
+  // 3. 1. doz aşı yapılmış yavru -> 1. Doz Yapıldı (2. Doz Bekliyor)
+  const chickDose1 = { id: 'chick_2', status: 'yavru', asiDose1: true, asiDose2: false }
+  const dose1Info = getVaccineInfo(chickDose1)
+  check('1. doz onaylı yavru yarım doz', dose1Info.isComplete === false && dose1Info.dose1 === true && dose1Info.label === '1. DOZ YAPILDI')
+
+  // 4. 2 doz da onaylanan yavru -> Aşısı Tamam / Aşılandı
+  const chickDose2 = { id: 'chick_3', status: 'yavru', asiDose1: true, asiDose2: true }
+  const dose2Info = getVaccineInfo(chickDose2)
+  check('2 doz da onaylanan yavrunun aşısı tamam', dose2Info.isComplete === true && dose2Info.label === 'AŞISI TAMAM' && dose2Info.shortLabel === 'AŞILANDI')
+
+  // 4b. KESİN KURAL: Damızlık ya da mevcutta eşi olan tüm kuşlar 2 doz aşılandı kabul edilir.
+  // Yavru durumlu kuşların aşılarını kullanıcı kendisi ayarlar.
+  const { isChickBird } = await import('../src/lib.js')
+  const griAdult = { id: 'gri_damizlik', leftCode: 'GRİ KLİPS', leftNumber: '01', status: 'damizlik' }
+  check('Damızlık kuş (gri klipsli olsa bile) yavru sayılmaz', isChickBird(griAdult) === false)
+  const griAdultInfo = getVaccineInfo(griAdult)
+  check('Damızlık kuş 2 doz aşılandı kabul edilir', griAdultInfo.isComplete === true && griAdultInfo.label === 'AŞISI TAMAM')
+
+  const griRealChick = { id: 'gri_yavru', leftCode: 'GRİ KLİPS', leftNumber: '02', status: 'yavru' }
+  check('Durumu yavru olan gri klipsli kuş yavru kabul edilir', isChickBird(griRealChick) === true)
+  const griChickInfo = getVaccineInfo(griRealChick)
+  check('Durumu yavru olan kuşun aşıları serbesttir (kullanıcı ayarlar)', griChickInfo.isChick === true && griChickInfo.isComplete === false)
+
+  const matedBird = { id: 'mated_1', status: 'bosta' }
+  const mockPairings = [{ id: 'p1', maleId: 'mated_1', femaleId: 'female_1', durum: 'simdi' }]
+  check('Mevcutta eşi olan kuş yavru sayılmaz', isChickBird(matedBird, mockPairings) === false)
+  const matedInfo = getVaccineInfo(matedBird, mockPairings)
+  check('Mevcutta eşi olan kuş 2 doz aşılandı kabul edilir', matedInfo.isComplete === true && matedInfo.label === 'AŞISI TAMAM')
+
+  // 5. migrate şema taşıma kontrolü (12.11 ve 24.11 aşı tarihleri)
+  const migrated = migrate({
+    birds: [
+      { id: 'b_old_damizlik', status: 'damizlik' },
+      { id: 'b_nov12_yavru', status: 'yavru', createdAt: '2026-11-12T10:00:00.000Z' },
+      { id: 'b_nov24_yavru', status: 'yavru', createdAt: '2026-11-24T18:30:00.000Z' },
+      { id: 'b_nov25_yavru', status: 'yavru', createdAt: '2026-11-25T12:00:00.000Z' }
+    ]
+  })
+  const migratedAdult = migrated.birds.find(b => b.id === 'b_old_damizlik')
+  const migratedNov12 = migrated.birds.find(b => b.id === 'b_nov12_yavru')
+  const migratedNov24 = migrated.birds.find(b => b.id === 'b_nov24_yavru')
+  const migratedNov25 = migrated.birds.find(b => b.id === 'b_nov25_yavru')
+  check('migrate: Mevcut damızlık asiDose1 ve asiDose2 true alır', migratedAdult.asiDose1 === true && migratedAdult.asiDose2 === true)
+  check('migrate: 12.11.2026 girişli yavru 1. doz aşılı (asiDose1: true, asiDose1Date: 2026-11-12)', migratedNov12.asiDose1 === true && migratedNov12.asiDose1Date === '2026-11-12' && migratedNov12.asiDose2 === false)
+  check('migrate: 24.11.2026 girişli yavru 1. doz aşılı (asiDose1: true, asiDose1Date: 2026-11-24)', migratedNov24.asiDose1 === true && migratedNov24.asiDose1Date === '2026-11-24' && migratedNov24.asiDose2 === false)
+  check('migrate: 25.11.2026 girişli yavru aşısız bekliyor', migratedNov25.asiDose1 === false && migratedNov25.asiDose2 === false)
+
+  // 6. Yuvalık/Çifthane Self-Healing Testi:
+  // Eşinin cifthaneNo'su varken kendisininki boşalan kuş veya anne-babasının cifthaneNo'su olan yavru
+  const healed = migrate({
+    birds: [
+      { id: 'b_erkek', status: 'damizlik', cifthaneNo: '01' },
+      { id: 'b_disi_lost', status: 'damizlik', cifthaneNo: '' },
+      { id: 'b_yavru_lost', status: 'yavru', sireId: 'b_erkek', damId: 'b_disi_lost', cifthaneNo: '' }
+    ],
+    pairings: [
+      { id: 'p_pair1', maleId: 'b_erkek', femaleId: 'b_disi_lost', durum: 'simdi' }
+    ]
+  })
+  const healedFemale = healed.birds.find(b => b.id === 'b_disi_lost')
+  const healedChick = healed.birds.find(b => b.id === 'b_yavru_lost')
+  check('Self-healing: Eşinin çifthane numarası boşalan dişiye geri kopyalanır', healedFemale.cifthaneNo === '01')
+  check('Self-healing: Anne/babanın çifthane numarası boşalan yavruya geri kopyalanır', healedChick.cifthaneNo === '01')
+}
+
+// ============================================================
+// 36) Çifthane / Yuvalık Ayrımı ve Çakışan Yabancı Kümes Bakıcı Koruması
+// ============================================================
+{
+  console.log('\n36) Çifthane / Yuvalık Ayrımı ve Yabancı Kümes Bakıcı Koruması')
+  const { migrate } = await import('../src/schema.js')
+  const { isConflictingCrossCoopFoster, normNestNo } = await import('../src/coops.js')
+
+  const coopsList = [
+    { id: 'c_damizlik', name: 'DAMIZLIK', order: 0 },
+    { id: 'c_ucan', name: 'UÇAN SAYA', order: 1 },
+    { id: 'c_cift', name: 'ÇİFTHANE', order: 2 }
+  ]
+
+  const chickCift01 = {
+    id: 'kss1',
+    status: 'yavru',
+    coopId: 'c_cift',
+    cifthaneNo: '01',
+    nestNo: '01',
+    fosterParentId: 'mavi_ucan',
+    name: '🍼 MAVİ KLİPS-GC ALTINDA YAVRU'
+  }
+  const maviUcan = { id: 'mavi_ucan', status: 'damizlik', coopId: 'c_ucan', nestNo: '' }
+  const chickDamizlik = { id: 'sm1', status: 'yavru', coopId: 'c_damizlik', fosterParentId: 'mavi_cift', cifthaneNo: '01' }
+  const maviCift = { id: 'mavi_cift', status: 'damizlik', coopId: 'c_cift', cifthaneNo: '01', nestNo: '99' }
+  const otherCoopMate = { id: 'mavi_ucan_f', status: 'ucan', coopId: 'c_ucan', nestNo: '' }
+
+  check('normNestNo: tek haneli 1 -> 01', normNestNo('1') === '01')
+  check('isConflictingCrossCoopFoster: Çifthane #01 yavrusu + Uçan Saya bakıcısı = çakışma (true)', isConflictingCrossCoopFoster(chickCift01, maviUcan, coopsList) === true)
+  check('isConflictingCrossCoopFoster: Damızlık yavrusu + Çifthane #01 bakıcısı = geçerli (false)', isConflictingCrossCoopFoster(chickDamizlik, maviCift, coopsList) === false)
+
+  const mig = migrate({
+    birds: [chickCift01, maviUcan, chickDamizlik, maviCift, otherCoopMate],
+    pairings: [{ id: 'p_cross', maleId: 'mavi_cift', femaleId: 'mavi_ucan_f', durum: 'simdi' }],
+    settings: { coops: coopsList }
+  })
+
+  const resKss = mig.birds.find(b => b.id === 'kss1')
+  const resMaviCift = mig.birds.find(b => b.id === 'mavi_cift')
+  const resChickDam = mig.birds.find(b => b.id === 'sm1')
+  const resUcanF = mig.birds.find(b => b.id === 'mavi_ucan_f')
+
+  check('migrate: Çifthane #01 yavrusunun Uçan Saya bakıcı bağı temizlendi', resKss.fosterParentId === '')
+  check('migrate: Çakışan bakıcıdan kalan ALTINDA YAVRU adı temizlendi', resKss.name === '')
+  check('migrate: Çifthane kuşunun nestNo alanı temizlendi (yalnız cifthaneNo kalır)', resKss.nestNo === '' && resMaviCift.nestNo === '')
+  check('migrate: Çifthane dışı yavrunun (sm1) cifthaneNo alanı temizlendi', resChickDam.cifthaneNo === '')
+  check('migrate: Çifthane dışı geçerli bakıcı bağı (sm1 -> Çifthane #01) korundu', resChickDam.fosterParentId === 'mavi_cift')
+  check('migrate: Farklı kümesteki eşe (mavi_ucan_f) çifthaneNo sızmadı', resUcanF.cifthaneNo === '')
 }
 
 console.log(`\n${'='.repeat(46)}`)

@@ -69,6 +69,11 @@ Güvercin: güvercin soy takip ve üreme yönetimi uygulaması. Tek React kod ta
   - Cinsiyet (`DİŞİ`/`ERKEK`) ve Kümes rozetleri her satırda **aynı boyuttadır** (`width: 58px` / `104px`); yazı çerçevenin içinde ortalanır.
   - Cinsiyet ve Kümes sütunlarında hücre içeriği ile sütun başlığı ortalanır (`text-align: center`); Kümes rozetinin renk noktası çerçevenin sol kenarına sabitlenir, metin ortada kalır.
 
+## Güvercin Klips ve Soy Takip Kuralları (kesin)
+
+- **Anne ve Baba (Damızlık Ebeveyn) Klipsi:** Anne ve babada klipsler her zaman **SAĞ AYAKTA** olur; etiket (tag) olarak dişi ise **`ANNE`**, erkek ise **`BABA`** yazılır (ör. Sağ ayak: `SİYAH KLİPS ANNE`, `KIRMIZI-MAVİ KLİPS BABA`). Sistemde sağ ayak tiklendiğinde veya renk seçildiğinde kuşun cinsiyetine göre otomatik `ANNE` veya `BABA` seçilir ve arayüzde doğrudan `ANNE`/`BABA` butonları sunulur.
+- **Yavru Klipsi (Soy Kardeşliği):** Yavrularda ise ebeveynlerinin soy rengiyle **AYNI RENK** klips **SOL AYAĞA** takılır ve **`01`, `02`, `03`...** şeklinde sıralı numara ile etiketlenir (ör. Sol ayak: `SİYAH KLİPS 01`, `SİYAH KLİPS 02`...). Dolayısıyla sol ayağında aynı renk klipsle numaralandırılmış kuşlar aynı anne-babanın yavruları, yani öz/aynı soy kardeşlerdir.
+
 ## Mimari
 
 - React bileşenleri **yalnızca `window.api`** yüzeyini görür; verinin nerede

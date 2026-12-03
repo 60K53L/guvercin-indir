@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { trUpper, trSearch, dispTr, PRIMARY_RING_COLORS, isDualCode, sortTr, findDualColorDuplicate, ringChip } from '../lib.js'
-import { sortCinsi } from '../coops.js'
+import { sortCinsi, areCodesInDifferentCoops } from '../coops.js'
 import Ring from './Ring.jsx'
 import KlipsRing from './KlipsRing.jsx'
 import BreedIcon from './BreedIcon.jsx'
@@ -9,6 +9,7 @@ import BreedIcon from './BreedIcon.jsx'
 export default function CodePicker({
   codes = [],
   items = null,
+  db = null,
   value,
   onChange,
   onCodesChange,
@@ -33,7 +34,7 @@ export default function CodePicker({
   const [listOpen, setListOpen] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
   const [search, setSearch] = useState('')
-  const [internalOnlyDual, setInternalOnlyDual] = useState(() => isColor && Boolean(isDualCode(value)))
+  const [internalOnlyDual, setInternalOnlyDual] = useState(null)
 
   const onlyDual = dualMode !== undefined ? dualMode : internalOnlyDual
   const setOnlyDual = (val) => {
@@ -87,21 +88,23 @@ const backdropRef = useRef(null)
   }, [listOpen, isColor, value, dualMode])
 
   function add() {
-    let c = trUpper(draft.trim())
+    const c = trUpper(draft.trim())
     if (!c) return
-    if (isColor) {
-      c = c.replace(/\\bGRI\\b/g, 'GRİ').replace(/\\bKLIPS\\b/g, 'KLİPS')
-    }
     if (isColor && isDualCode(c)) {
       const dup = findDualColorDuplicate(c, codes)
       if (dup) {
         if (dup.isExact) {
           alert(`"${c}" zaten listede kayıtlı!`)
-        } else {
-          alert(`"${dup.existing}" zaten listede kayıtlı!\nAynı renk kombinasyonu (${c}) tekrar eklenemez.`)
+          return
         }
-        return
+        if (!areCodesInDifferentCoops(c, dup.existing, db)) {
+          alert(`"${dup.existing}" zaten listede kayıtlı!\nAynı kümes için aynı renk kombinasyonu (${c}) tekrar eklenemez.`)
+          return
+        }
       }
+    } else if (codes.map(trUpper).includes(c)) {
+      alert(`"${c}" zaten listede kayıtlı!`)
+      return
     }
     if (!codes.includes(c)) onCodesChange([...codes, c])
     onChange(c)
@@ -134,11 +137,17 @@ const backdropRef = useRef(null)
       const goneItem = codes.find(isGoneCode)
       const singles = codes.filter(c => !isSpecialCode(c) && !isDualCode(c))
       const duals = codes.filter(c => !isSpecialCode(c) && isDualCode(c))
-      if (onlyDual) {
+      const q = trSearch(search)
+      if (q) {
+        // Arama yapılıyorsa kullanıcı tek/çift filtresine takılmadan eşleşen tüm klipsleri bulabilsin!
+        list = [...sortTr(singles), ...sortTr(duals)]
+      } else if (onlyDual === true) {
         list = sortTr(duals)
-      } else {
-        // Çift renkler seçili değilken yalnızca tek renkler gösterilir
+      } else if (onlyDual === false) {
         list = sortTr(singles)
+      } else {
+        // Belirtilmediğinde tek ve çift tüm renkler tek listede gösterilir
+        list = [...sortTr(singles), ...sortTr(duals)]
       }
       if (noneItem) {
         list = [...list, noneItem]
@@ -158,7 +167,14 @@ const backdropRef = useRef(null)
     // "mavi" aramasını eşleştiremez (İ/I).
     const q = trSearch(search)
     if (!q) return list
-    return list.filter(c => trSearch(c).includes(q))
+    return list.filter(c => {
+      const fc = trSearch(c)
+      if (fc.includes(q)) return true
+      if (fc.includes('KIRMIZI SARI SIYAH') && (q.includes('SOY') || q.includes('3') || q.includes('UC') || q.includes('ÜÇ'))) {
+        return true
+      }
+      return false
+    })
   }, [codes, items, search, isColor, onlyDual])
 
   return (
@@ -952,10 +968,12 @@ onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setListOpen(fals
                       if (dup) {
                         if (dup.isExact) {
                           alert(`"${dualCode}" zaten listede kayıtlı!`)
-                        } else {
-                          alert(`"${dup.existing}" zaten listede kayıtlı!\nAynı renk kombinasyonu (${dualCode}) tekrar eklenemez.`)
+                          return
                         }
-                        return
+                        if (!areCodesInDifferentCoops(dualCode, dup.existing, db)) {
+                          alert(`"${dup.existing}" zaten listede kayıtlı!\nAynı kümes için aynı renk kombinasyonu (${dualCode}) tekrar eklenemez.`)
+                          return
+                        }
                       }
                       if (!codes.includes(dualCode)) onCodesChange([...codes, dualCode])
                       onChange(dualCode)

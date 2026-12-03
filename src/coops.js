@@ -9,7 +9,7 @@
  * Bu dosya SAF çalışır: `db` nesnesini değiştirmez, yalnızca filtrelenmiş
  * görünüm üretir. Böylece Firestore'a yazmadan ekranları ayırabiliriz.
  */
-import { footCode, footNumber, isFormer, isGone, sortTr, trSearch, trUpper } from './lib.js'
+import { foldTr, footCode, footNumber, isFormer, isGone, sortTr, trSearch, trUpper } from './lib.js'
 
 /** "Tümü" seçimi. Boş string bilinçli olarak kullanılıyor. */
 export const ALL_COOPS = ''
@@ -17,6 +17,75 @@ export const ALL_COOPS = ''
 /** Eski kayıtların düştüğü sabit kümes kimliği. */
 export const DEFAULT_COOP_ID = 'coop_ana'
 export const DEFAULT_COOP_NAME = 'ANA KÜMES'
+
+/**
+ * Bir kümesin (veya kümes adı/nesnesi/kimliğinin) ÇİFTHANE kümesi olup olmadığını
+ * kurşun geçirmez şekilde doğrular.
+ *
+ * Parametre:
+ *   - Coop nesnesi: `{ id: 'cifthane', name: 'ÇİFTHANE' }`, `{ name: '01 Çifthane' }` vb.
+ *   - String: 'ÇİFTHANE', 'çifthane', 'CIFTHANE', 'cifthane', 'Çifthane Kümesi' vb.
+ *   - null / undefined / boş string
+ *
+ * Dönüş: boolean
+ */
+export function isCifthaneCoop(coopOrName) {
+  if (!coopOrName) return false
+  if (typeof coopOrName === 'object') {
+    if (coopOrName.isCifthane === true || coopOrName.type === 'cifthane') return true
+    const id = String(coopOrName.id || '').toLowerCase()
+    if (id.includes('cifthane')) return true
+  }
+  const raw = typeof coopOrName === 'string' ? coopOrName : (coopOrName.name || '')
+  if (!raw) return false
+
+  // 1. foldTr ile Türkçe harf katlama (foldTr sonucu zaten büyük harftir: Ç->C, İ->I)
+  const folded = foldTr(raw)
+  if (folded.includes('CIFTHANE')) return true
+
+  // 2. Doğrudan Türkçe küçük harf kontrolü
+  const trLower = raw.toLocaleLowerCase('tr-TR')
+  if (trLower.includes('cifthane') || trLower.includes('çifthane')) return true
+
+  // 3. Standart ASCII küçük harf kontrolü
+  const asciiLower = raw.toLowerCase()
+  return asciiLower.includes('cifthane')
+}
+
+/**
+ * Yuvalık / Çifthane numarasını karşılaştırma ve filtreleme için normalize eder.
+ * Örn: '1' -> '01', '01' -> '01', 'A-2' -> 'A-2'.
+ */
+export function normNestNo(v) {
+  const s = String(v ?? '').trim()
+  if (!s) return ''
+  return /^\d+$/.test(s) ? String(parseInt(s, 10)).padStart(2, '0') : s
+}
+
+/**
+ * Çifthane kümesindeki (belirli bir çifthane no'su olan) yavrunun, başka kümesteki
+ * çifthanesiz (ör. Uçan Saya) bir kuşla çakışan/hatalı bakıcı bağı taşıyıp taşımadığını denetler.
+ */
+export function isConflictingCrossCoopFoster(bird, fosterParent, coops) {
+  if (!bird || !fosterParent || !Array.isArray(coops) || !coops.length) return false
+  if (bird.status !== 'yavru') return false
+  const hasCifthaneCoop = coops.some(c => isCifthaneCoop(c))
+  if (!hasCifthaneCoop) return false
+
+  const bCoopId = resolveBirdCoopId(bird, coops)
+  const bCoop = coops.find(c => c.id === bCoopId)
+  const isChickCift = isCifthaneCoop(bCoop)
+  const bCiftNo = normNestNo(bird.cifthaneNo)
+
+  const fpCoopId = resolveBirdCoopId(fosterParent, coops)
+  const fpCoop = coops.find(c => c.id === fpCoopId)
+  const isFpCift = isCifthaneCoop(fpCoop)
+
+  if (isChickCift && bCiftNo && fpCoopId !== bCoopId && !isFpCift) {
+    return true
+  }
+  return false
+}
 
 /** Kümes rozetlerinde sırayla kullanılan renkler. */
 export const COOP_COLORS = [
@@ -138,23 +207,63 @@ export function birdInCoop(bird, coopId, db) {
  *
  * Dönen değer: `null` (çakışma yok) veya `{ dup, foot: 'left'|'right' }`.
  */
+export function isSayaCinsi(cinsi) {
+  if (!cinsi) return true // Cins belirtilmemişse varsayılan Saya kabul edilir
+  const u = trUpper(String(cinsi)).replace(/[\s-]+/g, '')
+  if (u.includes('TIP') || u.includes('TİP')) return false
+  if (u.includes('BANGO')) return false
+  if (u.includes('MISRI') || u.includes('MISRİ') || u.includes('MISIRLI') || u.includes('MISIRI')) return false
+  if (u.includes('POSTA')) return false
+  if (u.includes('SEKERI') || u.includes('ŞEKERİ') || u.includes('SARIKANAT') || u.includes('KIRMIZIKANAT')) return false
+  if (u.includes('HUNKARI') || u.includes('HÜNKARİ') || u.includes('SEBAP') || u.includes('ŞEBAP') ||
+      u.includes('MARDIN') || u.includes('MARDİN') || u.includes('TAKLACI') || u.includes('DONEK') ||
+      u.includes('DÖNEK') || u.includes('KELEBEK')) return false
+  return true
+}
+
 export function findCoopRingDuplicate(db, bird, coops) {
   const list = (Array.isArray(coops) && coops.length) ? coops : coopList(db)
   const candidate = bird || {}
   const targetCoopId = resolveBirdCoopId(candidate, list)
+  const candidateCinsi = candidate.cinsi || ''
+  const candidateIsSaya = isSayaCinsi(candidateCinsi)
+
+  // KULLANICI KURALI: Eğer aday kuş Saya değilse (Tip, Bango, Mısri vb.),
+  // ister Damızlık ister Uçan Saya ister başka kümes olsun aynı renk klips seçebilir, çakışma sayılmaz!
+  if (!candidateIsSaya) {
+    return null
+  }
+
+  // Satıldı, kaçtı veya öldü durumundaki kuşlar geçmiş kayıtta klipsini korur,
+  // ancak aktif kümes çakışması oluşturmaz.
+  if (isGone(candidate)) {
+    return null
+  }
 
   for (const foot of ['left', 'right']) {
     const code = footCode(candidate, foot)
     const number = footNumber(candidate, foot)
     if (!code || !number) continue
 
-    const dup = (db?.birds || []).find(b =>
-      b.id !== candidate.id &&
-      resolveBirdCoopId(b, list) === targetCoopId &&
-      (b.sex || '') === (candidate.sex || '') &&
-      trSearch(footCode(b, foot)) === trSearch(code) &&
-      footNumber(b, foot) === number
-    )
+    const dup = (db?.birds || []).find(b => {
+      if (b.id === candidate.id) return false
+      if (isGone(b)) return false
+      if (resolveBirdCoopId(b, list) !== targetCoopId) return false
+      if ((b.sex || '') !== (candidate.sex || '')) return false
+      if (trSearch(footCode(b, foot)) !== trSearch(code)) return false
+      if (footNumber(b, foot) !== number) return false
+
+      const bCinsi = b.cinsi || ''
+      const bIsSaya = isSayaCinsi(bCinsi)
+
+      // Kümesteki diğer kuş Saya değilse (örneğin Tip, Bango, Mısri),
+      // Sayalar bu kuşlarla aynı renk klipsi paylaşabilir, çakışma sayılmaz!
+      if (!bIsSaya) {
+        return false
+      }
+
+      return true
+    })
     if (dup) return { dup, foot }
   }
   return null
@@ -261,7 +370,20 @@ export function scopeDb(db, coopId) {
     return coopIds.has(id) ? id : fallback
   }
 
-  const birds = (db.birds || []).filter(b => coopOf(b) === coopId)
+  // Bir yavrunun fiziki olarak büyüdüğü kümes (bakıcısı varsa bakıcısının kümesi)
+  const physicalCoopOf = bird => {
+    if (bird?.status === 'yavru' && bird?.fosterParentId) {
+      const foster = (db?.birds || []).find(x => x.id === bird.fosterParentId)
+      if (foster) return coopOf(foster)
+    }
+    return coopOf(bird)
+  }
+
+  const birds = (db.birds || []).filter(b => {
+    // 1. Kendi kümesi bu kümes olanlar (öz soy bağı)
+    // 2. VEYA yavru olup bakıcısı bu kümeste olanlar (fiziken burada büyüyor!)
+    return coopOf(b) === coopId || physicalCoopOf(b) === coopId
+  })
   const birdIds = new Set(birds.map(b => b.id))
   const knownBirdIds = new Set((db.birds || []).map(b => b.id))
 
@@ -394,7 +516,29 @@ export function coopMatingBreakdown(db, coopId) {
 /** Kuş listesindeki sayaçların kümes bazlı hâli. */
 export function coopStats(db, coopId) {
   const scoped = scopeDb(db, coopId)
-  const alive = (scoped.birds || []).filter(b => !isGone(b))
+  const coops = coopList(db)
+  const coopIds = new Set(coops.map(c => c.id))
+  const fallback = fallbackCoopId(coops)
+  const coopOf = bird => {
+    const id = String(bird?.coopId || '').trim()
+    if (!id) return fallback
+    return coopIds.has(id) ? id : fallback
+  }
+  const physicalCoopOf = bird => {
+    if (bird?.status === 'yavru' && bird?.fosterParentId) {
+      const foster = (db?.birds || []).find(x => x.id === bird.fosterParentId)
+      if (foster) return coopOf(foster)
+    }
+    return coopOf(bird)
+  }
+
+  // Bir kümesin mevcudiyeti: FİZİKEN o kümeste yaşayan canlı kuşlar!
+  // coopId boşsa ("Tümü" görünümü) tüm canlı kuşlar sayılır.
+  const alive = (scoped.birds || []).filter(b => {
+    if (isGone(b)) return false
+    if (coopId) return physicalCoopOf(b) === coopId
+    return true
+  })
   const breakdown = coopMatingBreakdown(db, coopId)
   return {
     total: alive.length,
@@ -416,6 +560,38 @@ export function nextCoopName(coops) {
 }
 
 /** Sıradaki kümes rengi. */
+/**
+ * Verilen bir klips kodunu kullanan kümes kimliklerini döner.
+ */
+export function getCoopIdsForCode(code, db) {
+  if (!code || !db?.birds) return new Set()
+  const c = trUpper(String(code).trim())
+  const coops = coopList(db)
+  const coopIds = new Set()
+  for (const b of (db.birds || [])) {
+    const birdCodes = [b.code, b.leftCode, b.rightCode].filter(Boolean).map(x => trUpper(String(x).trim()))
+    if (birdCodes.includes(c)) {
+      coopIds.add(resolveBirdCoopId(b, coops))
+    }
+  }
+  return coopIds
+}
+
+/**
+ * İki klips kodunun farklı kümeslerde olup olmadığını denetler.
+ * Her iki kod da kuşlarda kayıtlıysa ve kümes kümeleri tamamen ayrıysa (hiç ortak kümes yoksa) true döner.
+ */
+export function areCodesInDifferentCoops(codeA, codeB, db) {
+  if (!db || !db.birds) return false
+  const coopsA = getCoopIdsForCode(codeA, db)
+  const coopsB = getCoopIdsForCode(codeB, db)
+  if (coopsA.size === 0 || coopsB.size === 0) return false
+  for (const id of coopsA) {
+    if (coopsB.has(id)) return false
+  }
+  return true
+}
+
 export function nextCoopColor(coops) {
   return COOP_COLORS[(coops || []).length % COOP_COLORS.length]
 }
