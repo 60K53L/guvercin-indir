@@ -91,23 +91,52 @@ function buildBoxFaces(x0, y0, z0, x1, y1, z1, hex, alpha = 1, stroke = 'rgba(15
   ]
 }
 
-function buildDefaultRoofPlan(rooms3d) {
-  const placements = {}
-  let cx = 20
-  let cy = 20
-  rooms3d.forEach((r, idx) => {
-    if (idx > 0 && idx % 2 === 0) {
-      cx = 20
-      cy += 220
+function buildAutoPlacements(rooms3d, savedLayoutsMap, roofWidth = 800, existingPlacements = {}) {
+  const placements = { ...existingPlacements }
+  const gap = 20
+  let cx = gap
+  let cy = gap
+  let rowMaxD = 0
+  let maxUsedW = 0
+  let maxUsedD = 0
+
+  rooms3d.forEach((r) => {
+    const prev = placements[r.id]
+    const rm = savedLayoutsMap?.[r.id]?.room || { width: 200, depth: 200 }
+    const rot = [0, 90, 180, 270].includes(Number(prev?.rot)) ? Number(prev.rot) : 0
+    const w = (rot === 90 || rot === 270) ? (rm.depth || 200) : (rm.width || 200)
+    const d = (rot === 90 || rot === 270) ? (rm.width || 200) : (rm.depth || 200)
+
+    if (prev?.locked) {
+      maxUsedW = Math.max(maxUsedW, (prev.x || 0) + w)
+      maxUsedD = Math.max(maxUsedD, (prev.y || 0) + d)
+      return
     }
-    placements[r.id] = { x: cx, y: cy, rot: 0, locked: false }
-    cx += 220
+
+    if (cx > gap && cx + w + gap > roofWidth) {
+      cx = gap
+      cy += rowMaxD + gap
+      rowMaxD = 0
+    }
+    placements[r.id] = { x: cx, y: cy, rot, locked: false }
+    maxUsedW = Math.max(maxUsedW, cx + w)
+    maxUsedD = Math.max(maxUsedD, cy + d)
+    cx += w + gap
+    rowMaxD = Math.max(rowMaxD, d)
   })
+
+  return { placements, maxUsedW, maxUsedD }
+}
+
+function buildDefaultRoofPlan(rooms3d, savedLayoutsMap) {
+  const { placements, maxUsedW, maxUsedD } = buildAutoPlacements(rooms3d, savedLayoutsMap, 800)
+  const roofW = Math.max(700, maxUsedW + 20)
+  const roofD = Math.max(500, maxUsedD + 20)
   return {
-    roof: { width: 700, depth: 500 },
+    roof: { width: roofW, depth: roofD },
     placements,
     openAreas: [
-      { id: 'area_1', name: 'BOŞ ALAN / TERAS', x: 460, y: 20, width: 220, depth: 440, color: '#334155', locked: false }
+      { id: 'area_1', name: 'BOŞ ALAN / TERAS', x: Math.max(20, roofW - 240), y: 20, width: 220, depth: Math.min(440, roofD - 40), color: '#334155', locked: false }
     ]
   }
 }
@@ -121,7 +150,7 @@ export default function RoofPlan3D({
   onNotify
 }) {
   const savedRoof = db?.settings?.coop3dRoofPlan || null
-  const [plan, setPlan] = useState(() => savedRoof || buildDefaultRoofPlan(rooms3d))
+  const [plan, setPlan] = useState(() => savedRoof || buildDefaultRoofPlan(rooms3d, savedLayoutsMap))
   const [selected, setSelected] = useState(() => ({ kind: 'coop', id: rooms3d[0]?.id || '' }))
   const [cam, setCam] = useState({ yaw: 0, pitch: 1.48, zoom: 1.0 })
   const [invertMouse, setInvertMouse] = useState(false)
@@ -587,6 +616,22 @@ export default function RoofPlan3D({
   const selArea = selected.kind === 'area' ? openAreas.find(a => a.id === selected.id) : null
   const allCoopsLocked = coopBoxes.length > 0 && coopBoxes.every(c => c.locked)
 
+  const autoArrangeCoops = () => {
+    setPlan(prev => {
+      const rw = prev.roof?.width || 800
+      const rd = prev.roof?.depth || 800
+      const { placements, maxUsedW, maxUsedD } = buildAutoPlacements(rooms3d, savedLayoutsMap, rw, prev.placements || {})
+      return {
+        ...prev,
+        roof: {
+          width: Math.max(rw, maxUsedW + 20),
+          depth: Math.max(rd, maxUsedD + 20)
+        },
+        placements
+      }
+    })
+  }
+
   const toggleLockAllCoops = () => {
     const nextLocked = !allCoopsLocked
     setPlan(prev => {
@@ -621,6 +666,7 @@ export default function RoofPlan3D({
               >
                 {dispTr(allCoopsLocked ? '🔒 Konumlar Kilitli' : '🔓 Konumları Kilitle')}
               </button>
+              <button type="button" className="btn sm" onClick={autoArrangeCoops}>{dispTr('Oto Diz')}</button>
               <button type="button" className="btn sm" onClick={addOpenArea}>{dispTr('+ Boş Alan Ekle')}</button>
               {selCoop && (
                 <button type="button" className="btn sm" onClick={() => onOpenRoom?.(selCoop.id)}>

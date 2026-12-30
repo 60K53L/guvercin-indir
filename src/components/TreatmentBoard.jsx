@@ -1,11 +1,13 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import {
   byId, ringOf, fmtDate, todayIso, SEX, statusLabel, dispTr,
   TREATMENT_STATUS, COMMON_ILLNESSES, treatmentStatusLabel, treatmentDurationDays,
-  compareBirds, trSearch, trUpper
+  compareBirds, trSearch, trUpper, readSessionState, writeSessionState
 } from '../lib.js'
 import Ring from './Ring.jsx'
 import BirdPicker from './BirdPicker.jsx'
+
+const TREATMENT_STATE_KEY = 'guvercin:treatment_state'
 
 export default function TreatmentBoard({
   db,
@@ -14,9 +16,14 @@ export default function TreatmentBoard({
   onOpenBird,
   onNotify
 }) {
-  const [filter, setFilter] = useState('active') // 'all' | 'active' | 'quarantine' | 'healed'
-  const [search, setSearch] = useState('')
+  const [initTr] = useState(() => readSessionState(TREATMENT_STATE_KEY))
+  const [filter, setFilter] = useState(() => initTr.filter || 'active') // 'all' | 'active' | 'quarantine' | 'healed'
+  const [search, setSearch] = useState(() => initTr.search || '')
   const [editing, setEditing] = useState(null) // null | {} | treatment
+
+  useEffect(() => {
+    writeSessionState(TREATMENT_STATE_KEY, { filter, search })
+  }, [filter, search])
 
   const birdsById = useMemo(() => {
     const map = new Map()

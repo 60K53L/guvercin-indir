@@ -846,17 +846,18 @@ input[inputMode="email"] {
   width: 150px;
   min-width: 150px;
   max-width: 150px;
+  flex: 0 0 150px;
   height: 22px;
   line-height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  padding: 0 6px;
+  padding: 0 3px;
   font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  text-overflow: clip;
   vertical-align: bottom;
 }
 
@@ -938,8 +939,8 @@ input[inputMode="email"] {
      TEK BİR SATIRA tam sığar; otomatik boyutlandırma (clamp + dynamic scale)
      ile en dar telefonlarda dahi alt satıra asla kayma yapmaz. */
   .bird-group-head {
-    padding: 8px 10px;
-    gap: 6px;
+    padding: 7px 8px;
+    gap: 4px;
     flex-wrap: nowrap !important;
   }
   .bird-group-left {
@@ -947,21 +948,21 @@ input[inputMode="email"] {
     align-items: center;
     flex: 1 1 auto;
     min-width: 0;
-    gap: 4px;
-    flex-wrap: wrap;
+    gap: 3px;
+    flex-wrap: nowrap;
     overflow: visible;
   }
   .bird-group-card .ring.ring-chip {
-    width: clamp(96px, 28vw, 126px);
-    min-width: 80px;
-    max-width: 126px;
-    flex: 0 1 auto;
-    height: 22px;
-    line-height: 20px;
-    font-size: clamp(9.5px, 2.5vw, 11px);
-    padding: 0 4px;
-    border-radius: 6px;
-    text-overflow: ellipsis;
+    width: 102px;
+    min-width: 102px;
+    max-width: 102px;
+    flex: 0 0 102px;
+    height: 21px;
+    line-height: 19px;
+    font-size: 10.5px;
+    padding: 0 2px;
+    border-radius: 5px;
+    text-overflow: clip;
     overflow: hidden;
     white-space: nowrap;
   }
@@ -976,10 +977,10 @@ input[inputMode="email"] {
     overflow: visible !important;
   }
   .bird-group-count {
-    height: 22px;
-    font-size: clamp(8.5px, 2.3vw, 9.5px);
-    padding: 0 4px;
-    border-radius: 6px;
+    height: 21px;
+    font-size: 9px;
+    padding: 0 3.5px;
+    border-radius: 5px;
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
@@ -989,15 +990,15 @@ input[inputMode="email"] {
   .bird-group-tags {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 2.5px;
     flex-shrink: 0;
     flex-wrap: nowrap !important;
   }
   .bird-group-tags .tag {
-    height: 22px;
-    font-size: clamp(8.5px, 2.3vw, 9px);
-    padding: 0 4px;
-    border-radius: 6px;
+    height: 21px;
+    font-size: 9px;
+    padding: 0 3.5px;
+    border-radius: 5px;
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
@@ -1005,14 +1006,14 @@ input[inputMode="email"] {
     white-space: nowrap;
   }
   .bird-group-right {
-    gap: 4px;
+    gap: 3px;
     flex-shrink: 0;
     margin-left: auto;
   }
   .bird-group-arrow {
-    width: 20px;
-    height: 20px;
-    font-size: 9px;
+    width: 16px;
+    height: 16px;
+    font-size: 8px;
     display: inline-flex;
     align-items: center;
     justify-content: center;

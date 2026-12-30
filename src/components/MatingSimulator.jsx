@@ -1,42 +1,98 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import {
-  byId, ringOf, SEX, statusLabel, dispTr,
+  byId, ringOf, SEX, statusLabel, dispTr, trUpper,
   relationshipCoefficient, kinshipPct, relationLabel,
   findCommonAncestors, compareBirds, matesOf, mateIdOf, isGone, sharedOffspring,
-  COSTUME_TYPES, detectCostumeType, analyzeCostumeMating, todayIso
+  COSTUME_TYPES, detectCostumeType, analyzeCostumeMating, listAllEmpiricalPairStats, todayIso
 } from '../lib.js'
 import Ring from './Ring.jsx'
 import BirdPicker from './BirdPicker.jsx'
+import BreedIcon from './BreedIcon.jsx'
+import { coopList, birdCoopId } from '../coops.js'
 
-export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNotify, hideHeader = false }) {
+export default function MatingSimulator({ db, allDb = null, activeCoop = null, onUpsertPairing, onOpenBird, onNotify, hideHeader = false }) {
+  const fullDb = allDb || db
+  const allBirds = fullDb?.birds || db.birds || []
+  const coops = useMemo(() => coopList(fullDb), [fullDb])
+
   const [maleId, setMaleId] = useState('')
   const [femaleId, setFemaleId] = useState('')
+  const [femaleCoopIds, setFemaleCoopIds] = useState(() => (
+    activeCoop?.id ? [activeCoop.id] : coops.map(c => c.id)
+  ))
+  const [maleCoopIds, setMaleCoopIds] = useState(() => (
+    activeCoop?.id ? [activeCoop.id] : coops.map(c => c.id)
+  ))
+
+  useEffect(() => {
+    const next = activeCoop?.id ? [activeCoop.id] : coops.map(c => c.id)
+    setFemaleCoopIds(next)
+    setMaleCoopIds(next)
+  }, [activeCoop?.id, coops])
+
+  const toggleCoopSelection = (setter, coopId) => {
+    setter(prev => (
+      prev.includes(coopId)
+        ? prev.filter(id => id !== coopId)
+        : [...prev, coopId]
+    ))
+  }
   const [nestInput, setNestInput] = useState('')
   const [simTab, setSimTab] = useState('all') // 'all' | 'costume' | 'kinship'
+  const [showEmpiricalList, setShowEmpiricalList] = useState(false)
+  const [showTailDetail, setShowTailDetail] = useState(false)
+  const [statOptions, setStatOptions] = useState({
+    useParents: true,
+    useAncestry: true,
+    useSiblings: true,
+    useSharedChicks: true
+  })
 
   // Kullanıcının elle seçebileceği kostüm tipleri (kuş seçiliyken geçersiz kılmak için)
   const [manualDamType, setManualDamType] = useState('')
   const [manualSireType, setManualSireType] = useState('')
 
-  // Kuş seçilmediğinde serbest laboratuvar modunda kullanılacak tipler
-  const [freeDamType, setFreeDamType] = useState('CAKAL')
-  const [freeSireType, setFreeSireType] = useState('KIRMIZI_KOMPLE')
+  // Kuş seçilmediğinde serbest laboratuvar modunda kullanılacak tipler (varsayılan: Seçiniz)
+  const [freeDamType, setFreeDamType] = useState('')
+  const [freeSireType, setFreeSireType] = useState('')
 
-  // Erkek ve Dişi Kuş Listeleri
-  const males = useMemo(() => {
-    return (db.birds || [])
-      .filter(b => b.sex === 'M' && !isGone(b))
-      .sort(compareBirds)
+  // Tüm mevcut cins ve kostüm seçenekleri (COSTUME_TYPES + kümes kuşlarındaki özel cinsler)
+  const costumeAndBreedOptions = useMemo(() => {
+    const knownBreeds = new Set(COSTUME_TYPES.map(c => c.breedName))
+    const extras = []
+    for (const b of (db.birds || [])) {
+      const c = trUpper(b.cinsi || '').trim()
+      if (c && !knownBreeds.has(c)) {
+        knownBreeds.add(c)
+        extras.push({ id: c, label: c, breedName: c })
+      }
+    }
+    extras.sort((a, b) => a.label.localeCompare(b.label, 'tr'))
+    return [...COSTUME_TYPES, ...extras]
   }, [db.birds])
+
+  // Kümes verilerinden canlı hesaplanan tüm gerçek eşleşme oranları
+  const empiricalPairStats = useMemo(() => {
+    return listAllEmpiricalPairStats(allBirds)
+  }, [allBirds])
+
+  // Erkek ve Dişi Kuş Listeleri (seçili kümes tiklerine göre filtrelenir)
+  const males = useMemo(() => {
+    const allowed = new Set(maleCoopIds)
+    return allBirds
+      .filter(b => b.sex === 'M' && !isGone(b) && (coops.length <= 1 || allowed.has(birdCoopId(b, fullDb))))
+      .sort(compareBirds)
+  }, [allBirds, maleCoopIds, coops.length, fullDb])
 
   const females = useMemo(() => {
-    return (db.birds || [])
-      .filter(b => b.sex === 'F' && !isGone(b))
+    const allowed = new Set(femaleCoopIds)
+    return allBirds
+      .filter(b => b.sex === 'F' && !isGone(b) && (coops.length <= 1 || allowed.has(birdCoopId(b, fullDb))))
       .sort(compareBirds)
-  }, [db.birds])
+  }, [allBirds, femaleCoopIds, coops.length, fullDb])
 
-  const male = useMemo(() => byId(db.birds, maleId), [db.birds, maleId])
-  const female = useMemo(() => byId(db.birds, femaleId), [db.birds, femaleId])
+  const male = useMemo(() => byId(allBirds, maleId) || byId(db.birds, maleId), [allBirds, db.birds, maleId])
+  const female = useMemo(() => byId(allBirds, femaleId) || byId(db.birds, femaleId), [allBirds, db.birds, femaleId])
 
   // Efektif Kostüm Tipleri
   const effectiveDamType = useMemo(() => {
@@ -49,29 +105,30 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
     return freeSireType
   }, [male, manualSireType, freeSireType])
 
-  // Kostüm, Renk ve Kapak Altı Analizi
+  // Kostüm, Renk ve Kapak Altı Analizi (iki taraf da seçilmeden analiz çalıştırma)
   const costumeAnalysis = useMemo(() => {
-    return analyzeCostumeMating(effectiveDamType, effectiveSireType, female, male)
-  }, [effectiveDamType, effectiveSireType, female, male])
+    if (!effectiveDamType || !effectiveSireType) return null
+    return analyzeCostumeMating(effectiveDamType, effectiveSireType, female, male, allBirds, statOptions)
+  }, [effectiveDamType, effectiveSireType, female, male, allBirds, statOptions])
 
   // Kapak altını toplamak için kümesinizdeki uygun damızlık kuş önerileri
   const recommendedFixers = useMemo(() => {
     if (!costumeAnalysis?.remedyTip?.recommendedType) return []
     const targetType = costumeAnalysis.remedyTip.recommendedType
-    return (db.birds || []).filter(b => {
+    return allBirds.filter(b => {
       if (isGone(b)) return false
       return detectCostumeType(b) === targetType
     }).slice(0, 4)
-  }, [db.birds, costumeAnalysis])
+  }, [allBirds, costumeAnalysis])
 
   // Akrabalık ve Wright Katsayısı Analizi
   const analysis = useMemo(() => {
     if (!male || !female) return null
 
-    // Wright katsayısı hesabı
-    const coeff = relationshipCoefficient(db.birds, male, female)
-    const directRel = relationLabel(db.birds, male, female) || relationLabel(db.birds, female, male)
-    const commonAncestors = findCommonAncestors(db.birds, male, female)
+    // Wright katsayısı hesabı (tüm kümeslerdeki soy bağları dahil)
+    const coeff = relationshipCoefficient(allBirds, male, female)
+    const directRel = relationLabel(allBirds, male, female) || relationLabel(allBirds, female, male)
+    const commonAncestors = findCommonAncestors(allBirds, male, female)
 
     // Risk Seviyesi
     let riskLevel = 'safe' // safe | mild | linebreeding | high | severe
@@ -155,6 +212,13 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
   // Kostüm & Kapak Altı Islah Bölümü Renderı
   const renderCostumeSection = (isFreeMode = false) => {
     const c = costumeAnalysis
+    if (!c) {
+      return (
+        <div className="muted" style={{ fontSize: 12.5, padding: '8px 0' }}>
+          {dispTr('Analizi görmek için yukarıdan hem anne hem baba için kuş veya kostüm/renk tipi seçiniz.')}
+        </div>
+      )
+    }
     if (!c) return null
 
     return (
@@ -182,55 +246,172 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
           </p>
         </div>
 
-        {/* 2. KAPAK ALTI GÜVENLİK VE RİSK BAROMETRESİ */}
+        {/* 2. KAPAK ALTI BİLGİ ŞERİDİ (Sadeleştirilmiş) */}
         <div
           style={{
-            padding: '14px 16px',
-            borderRadius: 10,
+            padding: '8px 12px',
+            borderRadius: 8,
             background: c.tailBg,
-            border: `1.5px solid ${c.tailColor}`,
-            marginBottom: 16
+            border: `1px solid ${c.tailColor}`,
+            marginBottom: 14,
+            cursor: 'pointer'
           }}
+          onClick={() => setShowTailDetail(v => !v)}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-            <div>
-              <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                {dispTr('🛡️ KAPAK ALTI (KUYRUK ALTI) RİSK BAROMETRESİ')}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12.5, fontWeight: 700, color: c.tailColor }}>
+              <span>{dispTr('🛡️ Kapak Altı:')}</span>
+              <span>{dispTr(c.tailTitle)}</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span
+                className="tag"
+                style={{ fontSize: 11, fontWeight: 700, color: c.tailColor, borderColor: c.tailColor, background: 'transparent' }}
+              >
+                {dispTr(`Güvenlik: %${c.tailScore}`)}
               </span>
-              <div style={{ fontSize: 16, fontWeight: 800, color: c.tailColor, marginTop: 2 }}>
-                {dispTr(c.tailTitle)}
-              </div>
-            </div>
-            <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: 24, fontWeight: 900, color: c.tailColor }}>
-                {dispTr(`%${c.tailScore}`)}
-              </div>
-              <div style={{ fontSize: 10.5, fontWeight: 600, color: c.tailColor }}>{dispTr('Kapak Güvenlik Puanı')}</div>
+              <span style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600 }}>
+                {dispTr(showTailDetail ? '▲ Gizle' : '▼ Detay')}
+              </span>
             </div>
           </div>
 
-          {/* İlerleme Çubuğu */}
-          <div style={{ width: '100%', height: 8, background: 'rgba(0,0,0,0.1)', borderRadius: 999, overflow: 'hidden', marginBottom: 10 }}>
-            <div
-              style={{
-                width: `${c.tailScore}%`,
-                height: '100%',
-                background: c.tailColor,
-                transition: 'width .3s ease'
-              }}
-            />
-          </div>
-
-          <p style={{ margin: 0, fontSize: 12.5, color: '#1f2937', lineHeight: 1.5 }}>
-            {dispTr(c.tailDesc)}
-          </p>
+          {showTailDetail && (
+            <p style={{ margin: '8px 0 0', paddingTop: 8, borderTop: '1px solid rgba(0,0,0,0.08)', fontSize: 12, color: '#1f2937', lineHeight: 1.45 }}>
+              {dispTr(c.tailDesc)}
+            </p>
+          )}
         </div>
 
-        {/* 3. TAHMİNİ YAVRU KIYAFET DAĞILIMI */}
+        {/* 3. TAHMİNİ / GERÇEK YAVRU KIYAFET DAĞILIMI */}
         <div style={{ marginBottom: 16 }}>
-          <h4 style={{ margin: '0 0 10px', fontSize: 14 }}>
-            {dispTr('🐣 Tahmini Yavru Kıyafet & Desen Dağılımı')}
-          </h4>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            <h4 style={{ margin: 0, fontSize: 14 }}>
+              {dispTr(c.isEmpirical ? '📊 Kümesinizdeki Gerçek Yavru Dağılımı' : '🐣 Tahmini Yavru Kıyafet & Desen Dağılımı')}
+            </h4>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span
+                className="tag"
+                style={{
+                  background: c.isEmpirical ? '#10b98122' : '#38bdf822',
+                  color: c.isEmpirical ? '#10b981' : '#38bdf8',
+                  border: `1px solid ${c.isEmpirical ? '#10b981' : '#38bdf8'}`,
+                  fontWeight: 800,
+                  fontSize: 11
+                }}
+              >
+                {dispTr(c.isEmpirical
+                  ? `✅ Canlı Kümes Verisi (${c.empiricalCount} Yavru)`
+                  : '🧬 Teorik Tahmin (Seçili Kriterlerde Yavru Kaydı Yok)')}
+              </span>
+              {empiricalPairStats.length > 0 && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => setShowEmpiricalList(v => !v)}
+                  style={{ fontSize: 11, padding: '4px 10px' }}
+                >
+                  {dispTr(showEmpiricalList
+                    ? '▲ Gerçek Oranlar Tablosunu Gizle'
+                    : `📊 Kümes Oranları (${empiricalPairStats.length} Çift)`)}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Hesaplama Kriteri Tikleri */}
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '8px 14px',
+              padding: '10px 12px',
+              marginBottom: 10,
+              borderRadius: 10,
+              background: 'var(--panel-2)',
+              border: '1px solid var(--line)',
+              alignItems: 'center'
+            }}
+          >
+            <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--muted)' }}>
+              {dispTr('Hesaba Katılanlar:')}
+            </span>
+            {[
+              { key: 'useParents', label: 'Anne-Baba Cinsi (1. Kuşak)' },
+              { key: 'useAncestry', label: 'Soy / Dede-Nine (2. Kuşak)' },
+              { key: 'useSiblings', label: 'Kardeşleri Dahil Et' },
+              { key: 'useSharedChicks', label: 'Bu Çiftin Önceki Yavruları' }
+            ].map(opt => (
+              <label
+                key={opt.key}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  color: 'var(--text)',
+                  userSelect: 'none'
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={!!statOptions[opt.key]}
+                  onChange={e => setStatOptions(prev => ({ ...prev, [opt.key]: e.target.checked }))}
+                  style={{ width: 15, height: 15, cursor: 'pointer', accentColor: 'var(--accent)' }}
+                />
+                <span>{dispTr(opt.label)}</span>
+              </label>
+            ))}
+          </div>
+
+          {/* Aktif Veri Kaynakları ve Soy/Kardeş Notları */}
+          {(c.empiricalSources?.length > 0 || c.ancestryNotes?.length > 0) && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                marginBottom: 10,
+                padding: '9px 12px',
+                borderRadius: 10,
+                background: 'var(--panel-2)',
+                border: '1px dashed var(--line)'
+              }}
+            >
+              {c.empiricalSources?.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--muted)' }}>
+                    {dispTr('Veri Kaynakları & Çıkan Yavrular:')}
+                  </span>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {c.empiricalSources.map(src => {
+                      const summaryText = (src.breakdown || [])
+                        .map(item => `${item.count} ${item.label}`)
+                        .join(', ')
+                      return (
+                        <span
+                          key={src.key}
+                          className="tag"
+                          style={{ fontSize: 11, background: '#10b98118', color: '#10b981', border: '1px solid #10b98144' }}
+                        >
+                          {dispTr(`${src.label} (${src.total}): ${summaryText}`)}
+                        </span>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+              {c.ancestryNotes?.length > 0 && (
+                <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.45 }}>
+                  {c.ancestryNotes.map((note, idx) => (
+                    <div key={idx}>• {dispTr(note)}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 10 }}>
             {c.offspring.map((item, idx) => (
               <div
@@ -238,24 +419,26 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
                 style={{
                   padding: '12px 14px',
                   background: 'var(--panel-2)',
-                  border: '1px solid var(--line)',
+                  border: c.isEmpirical ? '1.5px solid #10b98144' : '1px solid var(--line)',
                   borderRadius: 10,
                   display: 'flex',
                   flexDirection: 'column',
                   justifyContent: 'space-between'
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--text)' }}>
-                    {dispTr(`🕊️ ${item.label}`)}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, fontSize: 13, color: 'var(--text)' }}>
+                    <BreedIcon cinsi={item.label} size={18} />
+                    <span>{dispTr(item.label)}</span>
                   </span>
                   <span
                     className="tag"
                     style={{
-                      background: 'var(--accent)',
-                      color: 'var(--on-accent)',
+                      background: c.isEmpirical ? '#10b981' : 'var(--accent)',
+                      color: c.isEmpirical ? '#fff' : 'var(--on-accent)',
                       fontWeight: 800,
-                      fontSize: 11
+                      fontSize: 11,
+                      flexShrink: 0
                     }}
                   >
                     {dispTr(item.badge)}
@@ -267,6 +450,69 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
               </div>
             ))}
           </div>
+
+          {showEmpiricalList && empiricalPairStats.length > 0 && (
+            <div
+              style={{
+                marginTop: 12,
+                padding: '12px 14px',
+                background: 'var(--panel-2)',
+                border: '1px solid var(--line)',
+                borderRadius: 10
+              }}
+            >
+              <div style={{ fontWeight: 800, fontSize: 12.5, marginBottom: 8, color: 'var(--text)' }}>
+                {dispTr('📋 Kümesinizdeki Tüm Gerçek Eşleşme Oranları (Yeni Yavru Ekledikçe Otomatik Güncellenir)')}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 280, overflowY: 'auto' }}>
+                {empiricalPairStats.map(pair => (
+                  <button
+                    key={pair.pairKey}
+                    type="button"
+                    onClick={() => {
+                      setFemaleId('')
+                      setMaleId('')
+                      setManualDamType('')
+                      setManualSireType('')
+                      setFreeDamType(pair.breedA)
+                      setFreeSireType(pair.breedB)
+                    }}
+                    style={{
+                      textAlign: 'left',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      border: '1px solid var(--line)',
+                      background: 'var(--panel)',
+                      color: 'var(--text)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      fontSize: 12
+                    }}
+                  >
+                    <span style={{ fontWeight: 800 }}>
+                      {dispTr(`${pair.breedA} × ${pair.breedB}`)}{' '}
+                      <span className="muted" style={{ fontWeight: 600 }}>({pair.total} yavru)</span>
+                    </span>
+                    <span style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {pair.breakdown.map(b => (
+                        <span
+                          key={b.label}
+                          className="tag"
+                          style={{ fontSize: 11, background: '#10b98118', color: '#10b981', border: '1px solid #10b98144' }}
+                        >
+                          {dispTr(`${b.label}: %${b.pct} (${b.count})`)}
+                        </span>
+                      ))}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 4. DAMIZLIK ISLAH & KAPAK ALTI KURTARMA TAVSİYESİ (Varsa) */}
@@ -354,6 +600,40 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
             <label style={{ display: 'block', fontWeight: 700, marginBottom: 6 }}>
               {dispTr('DİŞİ KUŞ (ANNE ADAYI)')}
             </label>
+            {coops.length > 1 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                {coops.map(cp => {
+                  const checked = femaleCoopIds.includes(cp.id)
+                  return (
+                    <label
+                      key={cp.id}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        padding: '3px 8px',
+                        borderRadius: 6,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: `1px solid ${checked ? 'var(--accent)' : 'var(--line)'}`,
+                        background: checked ? 'var(--accent-soft, rgba(99,102,241,0.14))' : 'var(--panel-2)',
+                        color: checked ? 'var(--text)' : 'var(--muted)',
+                        userSelect: 'none'
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleCoopSelection(setFemaleCoopIds, cp.id)}
+                        style={{ width: 13, height: 13, cursor: 'pointer', accentColor: 'var(--accent)' }}
+                      />
+                      <span>{dispTr(cp.name)}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            )}
             <BirdPicker
               birds={females}
               value={femaleId}
@@ -361,6 +641,9 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
                 setFemaleId(id)
                 setManualDamType('')
               }}
+              coops={femaleCoopIds.length > 1 ? coops.filter(c => femaleCoopIds.includes(c.id)) : null}
+              coopIdOf={femaleCoopIds.length > 1 ? (b => birdCoopId(b, fullDb)) : null}
+              defaultCoopId=""
               title="Dişi Kuş (Anne Adayı) Seç"
               placeholder={dispTr(`-- DİŞİ KUŞ SEÇİNİZ (${females.length}) --`)}
               clearLabel={dispTr('— Seçimi Temizle —')}
@@ -379,7 +662,8 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
                 }}
                 style={{ width: '100%', fontSize: 12, padding: '6px 8px' }}
               >
-                {COSTUME_TYPES.map(ct => (
+                <option value="">{dispTr('-- Seçiniz --')}</option>
+                {costumeAndBreedOptions.map(ct => (
                   <option key={ct.id} value={ct.id}>{dispTr(ct.label)}</option>
                 ))}
               </select>
@@ -395,6 +679,40 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
             <label style={{ display: 'block', fontWeight: 700, marginBottom: 6 }}>
               {dispTr('ERKEK KUŞ (BABA ADAYI)')}
             </label>
+            {coops.length > 1 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                {coops.map(cp => {
+                  const checked = maleCoopIds.includes(cp.id)
+                  return (
+                    <label
+                      key={cp.id}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        padding: '3px 8px',
+                        borderRadius: 6,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: `1px solid ${checked ? 'var(--accent)' : 'var(--line)'}`,
+                        background: checked ? 'var(--accent-soft, rgba(99,102,241,0.14))' : 'var(--panel-2)',
+                        color: checked ? 'var(--text)' : 'var(--muted)',
+                        userSelect: 'none'
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleCoopSelection(setMaleCoopIds, cp.id)}
+                        style={{ width: 13, height: 13, cursor: 'pointer', accentColor: 'var(--accent)' }}
+                      />
+                      <span>{dispTr(cp.name)}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            )}
             <BirdPicker
               birds={males}
               value={maleId}
@@ -402,6 +720,9 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
                 setMaleId(id)
                 setManualSireType('')
               }}
+              coops={maleCoopIds.length > 1 ? coops.filter(c => maleCoopIds.includes(c.id)) : null}
+              coopIdOf={maleCoopIds.length > 1 ? (b => birdCoopId(b, fullDb)) : null}
+              defaultCoopId=""
               title="Erkek Kuş (Baba Adayı) Seç"
               placeholder={dispTr(`-- ERKEK KUŞ SEÇİNİZ (${males.length}) --`)}
               clearLabel={dispTr('— Seçimi Temizle —')}
@@ -420,7 +741,8 @@ export default function MatingSimulator({ db, onUpsertPairing, onOpenBird, onNot
                 }}
                 style={{ width: '100%', fontSize: 12, padding: '6px 8px' }}
               >
-                {COSTUME_TYPES.map(ct => (
+                <option value="">{dispTr('-- Seçiniz --')}</option>
+                {costumeAndBreedOptions.map(ct => (
                   <option key={ct.id} value={ct.id}>{dispTr(ct.label)}</option>
                 ))}
               </select>

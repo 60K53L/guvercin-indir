@@ -406,9 +406,14 @@ export function migrate(data) {
       out.settings.singleCodes = sortTr([...new Set(birdCodes.filter(c => !isDualCode(c)))])
     }
     if (!Array.isArray(out.settings.dualCodes) || out.settings.dualCodes.length === 0) {
-      out.settings.dualCodes = sortTr([...new Set([...birdCodes.filter(c => isDualCode(c)), 'KIRMIZI-SARI-SİYAH KLİPS'])])
-    } else if (!out.settings.dualCodes.some(c => trSearch(c) === trSearch('KIRMIZI-SARI-SİYAH KLİPS') || trSearch(c) === trSearch('KIRMIZI-SARI-SIYAH KLİPS'))) {
-      out.settings.dualCodes = sortTr([...out.settings.dualCodes, 'KIRMIZI-SARI-SİYAH KLİPS'])
+      out.settings.dualCodes = sortTr([...new Set([...birdCodes.filter(c => isDualCode(c)), 'KIRMIZI-SARI-SİYAH KLİPS', 'BOŞ SLOT'])])
+    } else {
+      if (!out.settings.dualCodes.some(c => trSearch(c) === trSearch('KIRMIZI-SARI-SİYAH KLİPS') || trSearch(c) === trSearch('KIRMIZI-SARI-SIYAH KLİPS'))) {
+        out.settings.dualCodes = sortTr([...out.settings.dualCodes, 'KIRMIZI-SARI-SİYAH KLİPS'])
+      }
+      if (!out.settings.dualCodes.some(c => trSearch(c) === 'bos slot')) {
+        out.settings.dualCodes = sortTr([...out.settings.dualCodes, 'BOŞ SLOT'])
+      }
     }
   }
 

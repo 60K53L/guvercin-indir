@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect } from 'react'
 import {
   byId, ringOf, fmtDate, SEX, statusLabel,
   clutchTimeline, todayIso, addDays, compareBirds, trUpper, uid, trSearch, dispTr,
-  calculateClutchFromHatch
+  calculateClutchFromHatch, readSessionState, writeSessionState
 } from '../lib.js'
 import Ring from './Ring.jsx'
 import BirdPicker from './BirdPicker.jsx'
@@ -30,16 +30,23 @@ function clutchRingStyle(text) {
   return { fontSize: '12px', padding: '1px 6px', maxWidth: '100%', height: '22px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center' }
 }
 
+const INCUBATION_STATE_KEY = 'guvercin:incubation_state'
+
 export default function Incubation({
-  db, onUpsertClutch, onRemoveClutch, onNewChick, onOpenBird, onUpsertPairing, onNotify
+  db, allDb = null, activeCoop = null, onUpsertClutch, onRemoveClutch, onNewChick, onOpenBird, onUpsertPairing, onNotify
 }) {
+  const [initInc] = useState(() => readSessionState(INCUBATION_STATE_KEY))
   const [editing, setEditing] = useState(null)
-  const [expandedId, setExpandedId] = useState(null)
-  const [filter, setFilter] = useState('active') // active | hatched | all | done
+  const [expandedId, setExpandedId] = useState(() => initInc.expandedId ?? null)
+  const [filter, setFilter] = useState(() => initInc.filter || 'active') // active | hatched | all | done
   const [simOpen, setSimOpen] = useState(false)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(() => initInc.search || '')
   const [notifCount, setNotifCount] = useState(null)
   const [showSexGuide, setShowSexGuide] = useState(false)
+
+  useEffect(() => {
+    writeSessionState(INCUBATION_STATE_KEY, { filter, search, expandedId })
+  }, [filter, search, expandedId])
 
   useEffect(() => {
     syncClutchNotifications(db).then(r => setNotifCount(r.scheduledCount)).catch(() => {})
@@ -741,6 +748,8 @@ export default function Incubation({
           <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #6366f140' }}>
             <MatingSimulator
               db={db}
+              allDb={allDb || db}
+              activeCoop={activeCoop}
               onUpsertPairing={onUpsertPairing}
               onOpenBird={onOpenBird}
               onNotify={onNotify}

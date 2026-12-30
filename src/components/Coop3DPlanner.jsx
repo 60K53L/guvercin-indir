@@ -2,6 +2,38 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { dispTr, foldTr, isGone, ringChip, ringOf, trUpper, uid } from '../lib.js'
 import { nextCoopColor, normNestNo, resolveBirdCoopId } from '../coops.js'
 import RoofPlan3D from './RoofPlan3D.jsx'
+import BreedIcon, { getBreedVisualInfo } from './BreedIcon.jsx'
+import { PIGEON_BODY_D } from './pigeonVectorPath.js'
+
+const BREED_IMG_CACHE = new Map()
+
+function getCachedBreedImage(file, onLoad) {
+  if (!file) return null
+  const hit = BREED_IMG_CACHE.get(file)
+  if (hit) {
+    if (hit.status === 'ready') return hit.img
+    if (hit.status === 'loading' && onLoad) hit.listeners.add(onLoad)
+    return null
+  }
+  const baseUrl = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL)
+    ? import.meta.env.BASE_URL
+    : '/'
+  const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+  const img = new Image()
+  const entry = { status: 'loading', img, listeners: new Set(onLoad ? [onLoad] : []) }
+  BREED_IMG_CACHE.set(file, entry)
+  img.onload = () => {
+    entry.status = 'ready'
+    for (const cb of entry.listeners) cb()
+    entry.listeners.clear()
+  }
+  img.onerror = () => {
+    entry.status = 'error'
+    entry.listeners.clear()
+  }
+  img.src = `${cleanBase}breeds/${file}`
+  return null
+}
 
 const DEFAULT_3D_ROOMS = [
   { id: 'room_tahta', name: 'TAHTA KÜMES', color: '#c99763' },
@@ -291,6 +323,7 @@ export default function Coop3DPlanner({
   const [saving, setSaving] = useState(false)
   const [addingCoop, setAddingCoop] = useState(false)
   const [newCoopName, setNewCoopName] = useState('')
+  const [breedImgTick, setBreedImgTick] = useState(0)
 
   const canvasRef = useRef(null)
   const dragRef = useRef(null)
@@ -683,9 +716,33 @@ export default function Coop3DPlanner({
           const klipsText = chips.length > 1
             ? `${main.label}+${chips.length - 1}${hasChick ? '🐣' : ''}`
             : `${main.label}${hasChick ? '🐣' : ''}`
+          const sortedOccupants = [...occupants].sort((a, b) => {
+            const aChick = a.status === 'yavru' ? 1 : 0
+            const bChick = b.status === 'yavru' ? 1 : 0
+            if (aChick !== bChick) return aChick - bChick
+            const aSex = a.sex === 'ERKEK' ? 0 : (a.sex === 'DİŞİ' ? 1 : 2)
+            const bSex = b.sex === 'ERKEK' ? 0 : (b.sex === 'DİŞİ' ? 1 : 2)
+            return aSex - bSex
+          })
+          const breedItems = sortedOccupants
+            .map(b => {
+              const info = getBreedVisualInfo(b.cinsi || b.breed)
+              if (!info) return null
+              return { info, size: b.status === 'yavru' ? 10 : 13 }
+            })
+            .filter(Boolean)
+          const iconGap = 2
+          const hasIcons = breedItems.length > 0
+          const iconsRowW = hasIcons
+            ? breedItems.reduce((sum, item) => sum + item.size, 0) + iconGap * (breedItems.length - 1)
+            : 0
+          const pillPadX = 4
+          const pillW = hasIcons ? (iconsRowW + pillPadX * 2) : 0
+          const pillH = 15
           ctx.font = 'bold 9.5px "Segoe UI", sans-serif'
-          const tw = Math.max(34, Math.ceil(ctx.measureText(klipsText).width) + 12)
-          const boxH = showNumbers ? 24 : 16
+          const textW = Math.ceil(ctx.measureText(klipsText).width)
+          const tw = Math.max(36, textW + 12, hasIcons ? pillW + 6 : 0)
+          const boxH = hasIcons ? (showNumbers ? 40 : 32) : (showNumbers ? 24 : 16)
           const leftX = p.x - tw / 2
           const topY = p.y - boxH / 2
           const bgColors = main.colors
@@ -713,16 +770,68 @@ export default function Coop3DPlanner({
             ctx.strokeStyle = textFg === '#ffffff' ? 'rgba(0,0,0,0.65)' : 'rgba(255,255,255,0.75)'
             ctx.lineWidth = 2.2
           }
+
           if (showNumbers) {
             ctx.font = 'bold 8.5px "Segoe UI", sans-serif'
             if (bgColors.length > 1) ctx.strokeText(lbl.text, p.x, topY + 6.5)
             ctx.fillText(lbl.text, p.x, topY + 6.5)
             ctx.font = 'bold 9.5px "Segoe UI", sans-serif'
-            if (bgColors.length > 1) ctx.strokeText(klipsText, p.x, topY + 17)
-            ctx.fillText(klipsText, p.x, topY + 17)
-          } else {
-            if (bgColors.length > 1) ctx.strokeText(klipsText, p.x, p.y)
-            ctx.fillText(klipsText, p.x, p.y)
+          }
+          const klipsRowY = hasIcons
+            ? (showNumbers ? (topY + 16.5) : (topY + 8.5))
+            : (showNumbers ? (topY + 17) : p.y)
+          if (bgColors.length > 1) ctx.strokeText(klipsText, p.x, klipsRowY)
+          ctx.fillText(klipsText, p.x, klipsRowY)
+
+          if (hasIcons) {
+            const iconsRowY = showNumbers ? (topY + 30) : (topY + 21.5)
+            const pillX = p.x - pillW / 2
+            const pillY = iconsRowY - pillH / 2
+            ctx.save()
+            ctx.fillStyle = 'rgba(30, 41, 59, 0.88)'
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)'
+            ctx.lineWidth = 0.8
+            if (typeof ctx.roundRect === 'function') {
+              ctx.beginPath()
+              ctx.roundRect(pillX, pillY, pillW, pillH, 4)
+              ctx.fill()
+              ctx.stroke()
+            } else {
+              ctx.fillRect(pillX, pillY, pillW, pillH)
+              ctx.strokeRect(pillX, pillY, pillW, pillH)
+            }
+            ctx.restore()
+
+            let curX = p.x - iconsRowW / 2
+            for (const item of breedItems) {
+              const { info, size } = item
+              const iconY = iconsRowY - size / 2
+              const cachedImg = info.file
+                ? getCachedBreedImage(info.file, () => setBreedImgTick(t => t + 1))
+                : null
+              ctx.save()
+              ctx.shadowColor = 'rgba(255,255,255,0.85)'
+              ctx.shadowBlur = 2
+              if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
+                const natRatio = cachedImg.naturalWidth / cachedImg.naturalHeight
+                const drawW = natRatio >= 1 ? size : size * natRatio
+                const drawH = natRatio >= 1 ? size / natRatio : size
+                ctx.drawImage(
+                  cachedImg,
+                  curX + (size - drawW) / 2,
+                  iconY + (size - drawH) / 2,
+                  drawW,
+                  drawH
+                )
+              } else if (!info.file && typeof Path2D !== 'undefined') {
+                ctx.translate(curX, iconY)
+                ctx.scale(size / 100, size / 100)
+                ctx.fillStyle = info.color || '#38bdf8'
+                ctx.fill(new Path2D(PIGEON_BODY_D))
+              }
+              ctx.restore()
+              curX += size + iconGap
+            }
           }
         } else if (showNumbers) {
           ctx.font = 'bold 10px "Segoe UI", sans-serif'
@@ -837,7 +946,7 @@ export default function Coop3DPlanner({
     } else {
       doorHitRef.current = null
     }
-  }, [layout, cam, transparentWalls, showNumbers, showGrid, bindBirds, nestBirdsMap, doorRange, blocks, blockMetricsMap, selectedBlock, room])
+  }, [layout, cam, transparentWalls, showNumbers, showGrid, bindBirds, nestBirdsMap, doorRange, blocks, blockMetricsMap, selectedBlock, room, breedImgTick])
 
   // Fare / dokunmatik: 2 parmakla yakınlaştır, kilitli değilse kapıyı veya bloğu taşı, boşluktaysa kamerayı döndür
   const onPointerDown = (e) => {
@@ -1541,7 +1650,10 @@ export default function Coop3DPlanner({
                   <ul className="coop3d-summary" style={{ marginTop: 10 }}>
                     {(nestBirdsMap[selectedNestNo || Object.keys(nestBirdsMap).sort()[0]] || []).map(b => (
                       <li key={b.id}>
-                        <span>{dispTr(`${ringOf(b) || b.name || 'KUŞ'} (${b.sex || '-'})`)}</span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <BreedIcon cinsi={b.cinsi || b.breed} size={18} />
+                          <span>{dispTr(`${ringOf(b) || b.name || 'KUŞ'} (${b.sex || '-'})`)}</span>
+                        </span>
                         <strong>{dispTr(b.status === 'yavru' ? '🐣 YAVRU' : (b.status || 'AKTİF'))}</strong>
                       </li>
                     ))}

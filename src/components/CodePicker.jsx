@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { trUpper, trSearch, dispTr, PRIMARY_RING_COLORS, isDualCode, sortTr, findDualColorDuplicate, ringChip } from '../lib.js'
+import { trUpper, trSearch, dispTr, PRIMARY_RING_COLORS, isDualCode, isTripleKlipsCode, isEmptySlotKlips, sortTr, findDualColorDuplicate, ringChip } from '../lib.js'
 import { sortCinsi, areCodesInDifferentCoops } from '../coops.js'
 import Ring from './Ring.jsx'
 import KlipsRing from './KlipsRing.jsx'
@@ -87,21 +87,29 @@ const backdropRef = useRef(null)
     }
   }, [listOpen, isColor, value, dualMode])
 
+  function canAddDualCode(candidate) {
+    const dup = findDualColorDuplicate(candidate, codes)
+    if (!dup) return true
+    if (dup.isExact) {
+      alert(`"${candidate}" zaten listede kayıtlı!`)
+      return false
+    }
+    if (!areCodesInDifferentCoops(candidate, dup.existing, db)) {
+      return window.confirm(
+        `⚠️ "${dup.existing}" zaten listede kayıtlı!\n"${candidate}" bunun ters kombinasyonudur.\n\nYine de eklemek istiyor musunuz?`
+      )
+    }
+    return true
+  }
+
   function add() {
-    const c = trUpper(draft.trim())
+    let c = trUpper(draft.trim())
     if (!c) return
+    if (isColor && c !== 'BOŞ SLOT' && !c.endsWith(' KLİPS') && !c.endsWith(' KLIPS')) {
+      c = `${c} KLİPS`
+    }
     if (isColor && isDualCode(c)) {
-      const dup = findDualColorDuplicate(c, codes)
-      if (dup) {
-        if (dup.isExact) {
-          alert(`"${c}" zaten listede kayıtlı!`)
-          return
-        }
-        if (!areCodesInDifferentCoops(c, dup.existing, db)) {
-          alert(`"${dup.existing}" zaten listede kayıtlı!\nAynı kümes için aynı renk kombinasyonu (${c}) tekrar eklenemez.`)
-          return
-        }
-      }
+      if (!canAddDualCode(c)) return
     } else if (codes.map(trUpper).includes(c)) {
       alert(`"${c}" zaten listede kayıtlı!`)
       return
@@ -131,23 +139,27 @@ const backdropRef = useRef(null)
     let list = codes
     const isNoneCode = c => c === 'KLİPSSİZ / TANIMSIZ' || c === 'KLİPSSİZ/TANIMSIZ' || c === 'KÜNYESİZLER'
     const isGoneCode = c => c === 'ÖLEN / KAÇTI / SATILDI'
-    const isSpecialCode = c => isNoneCode(c) || isGoneCode(c)
+    const isEmptySlot = c => isEmptySlotKlips(c)
+    const isTriple = c => isTripleKlipsCode(c)
+    const isSpecialCode = c => isNoneCode(c) || isGoneCode(c) || isEmptySlot(c)
     if (isColor) {
       const noneItem = codes.find(isNoneCode)
       const goneItem = codes.find(isGoneCode)
-      const singles = codes.filter(c => !isSpecialCode(c) && !isDualCode(c))
-      const duals = codes.filter(c => !isSpecialCode(c) && isDualCode(c))
+      const emptySlots = codes.filter(isEmptySlot)
+      const singles = codes.filter(c => !isSpecialCode(c) && !isDualCode(c) && !isTriple(c))
+      const duals = codes.filter(c => !isSpecialCode(c) && isDualCode(c) && !isTriple(c))
+      const triples = codes.filter(c => !isSpecialCode(c) && isTriple(c))
       const q = trSearch(search)
       if (q) {
         // Arama yapılıyorsa kullanıcı tek/çift filtresine takılmadan eşleşen tüm klipsleri bulabilsin!
-        list = [...sortTr(singles), ...sortTr(duals)]
+        list = [...sortTr(singles), ...sortTr(duals), ...sortTr(triples), ...emptySlots]
       } else if (onlyDual === true) {
-        list = sortTr(duals)
+        list = [...sortTr(duals), ...sortTr(triples), ...emptySlots]
       } else if (onlyDual === false) {
-        list = sortTr(singles)
+        list = [...sortTr(singles), ...emptySlots]
       } else {
         // Belirtilmediğinde tek ve çift tüm renkler tek listede gösterilir
-        list = [...sortTr(singles), ...sortTr(duals)]
+        list = [...sortTr(singles), ...sortTr(duals), ...sortTr(triples), ...emptySlots]
       }
       if (noneItem) {
         list = [...list, noneItem]
@@ -158,8 +170,9 @@ const backdropRef = useRef(null)
     } else {
       const noneItem = codes.find(isNoneCode)
       const goneItem = codes.find(isGoneCode)
+      const emptySlots = codes.filter(isEmptySlot)
       const rest = codes.filter(c => !isSpecialCode(c))
-      list = sortCinsi(rest)
+      list = [...sortCinsi(rest), ...emptySlots]
       if (noneItem) list = [...list, noneItem]
       if (goneItem) list = [...list, goneItem]
     }
@@ -964,17 +977,7 @@ onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setListOpen(fals
                         return
                       }
                       const dualCode = `${color1}-${color2} KLİPS`
-                      const dup = findDualColorDuplicate(dualCode, codes)
-                      if (dup) {
-                        if (dup.isExact) {
-                          alert(`"${dualCode}" zaten listede kayıtlı!`)
-                          return
-                        }
-                        if (!areCodesInDifferentCoops(dualCode, dup.existing, db)) {
-                          alert(`"${dup.existing}" zaten listede kayıtlı!\nAynı kümes için aynı renk kombinasyonu (${dualCode}) tekrar eklenemez.`)
-                          return
-                        }
-                      }
+                      if (!canAddDualCode(dualCode)) return
                       if (!codes.includes(dualCode)) onCodesChange([...codes, dualCode])
                       onChange(dualCode)
                       setDualOpen(false)

@@ -9,6 +9,7 @@ import {
 } from '../notifications.js'
 import { ENABLE_LOFT_CHECK } from './LoftCheck.jsx'
 import CoopsSettings from './CoopsSettings.jsx'
+import KlipsCombinationsCard from './KlipsCombinationsCard.jsx'
 import { coopCinsiList, coopList, sortCinsi, areCodesInDifferentCoops } from '../coops.js'
 import { getCurrentVersionInfo, checkForUpdate } from '../updater.js'
 
@@ -39,6 +40,9 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
   const [dualCodes, setDualCodes] = useState(getInitialDualCodes)
   const [showSingleCodes, setShowSingleCodes] = useState(false)
   const [showDualCodes, setShowDualCodes] = useState(false)
+  const [showCoopCinsi, setShowCoopCinsi] = useState(false)
+  const [showMedCategories, setShowMedCategories] = useState(false)
+  const [openCinsiCoops, setOpenCinsiCoops] = useState(() => new Set())
   const [newSingleCodeInput, setNewSingleCodeInput] = useState('')
   const [newDualCodeInput, setNewDualCodeInput] = useState('')
   const [showSingleBulkText, setShowSingleBulkText] = useState(false)
@@ -324,21 +328,27 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
     return availableCombinations.filter(c => trUpper(c).includes(q))
   }, [availableCombinations, suggestionSearch])
 
-  const persistCodes = (nextSingles, nextDuals, notifyText) => {
-    const sortedSingles = sortTr([...new Set(nextSingles.map(s => trUpper(String(s || '').trim())).filter(Boolean))])
-    const sortedDuals = sortTr([...new Set(nextDuals.map(s => trUpper(String(s || '').trim())).filter(Boolean))])
-    const mergedCodes = sortTr([...new Set([...sortedSingles, ...sortedDuals])])
-    setSingleCodes(sortedSingles.join(', '))
-    setDualCodes(sortedDuals.join(', '))
-    onSaveSettings({
+  const normalizeKlipsName = (raw) => {
+    const up = trUpper(String(raw || '').trim())
+    if (!up) return ''
+    if (up === 'BOŞ SLOT' || up.endsWith(' KLİPS') || up.endsWith(' KLIPS')) return up
+    return `${up} KLİPS`
+  }
+
+  const persistKlipsLists = (nextSingles, nextDuals) => {
+    const sClean = sortTr([...new Set((nextSingles || []).map(trUpper).filter(Boolean))])
+    const dClean = sortTr([...new Set((nextDuals || []).map(trUpper).filter(Boolean))])
+    const mergedCodes = sortTr([...new Set([...sClean, ...dClean])])
+    setSingleCodes(sClean.join(', '))
+    setDualCodes(dClean.join(', '))
+    onSaveSettings?.({
       ...db.settings,
-      singleCodes: sortedSingles,
-      dualCodes: sortedDuals,
+      singleCodes: sClean,
+      dualCodes: dClean,
       rightCodes: mergedCodes,
       leftCodes: mergedCodes,
       codes: mergedCodes
     })
-    if (notifyText) onNotify?.(notifyText)
   }
 
   const handleAddAllFilteredSuggestions = () => {
@@ -347,19 +357,21 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
       return
     }
     const nextList = sortTr([...new Set([...parsedDualCodes, ...filteredSuggestions])])
-    persistCodes(parsedSingleCodes, nextList, `${filteredSuggestions.length} yeni çift renk klips eklendi`)
+    persistKlipsLists(parsedSingleCodes, nextList)
+    onNotify?.(`✅ ${filteredSuggestions.length} kombinasyon eklendi ve kaydedildi`)
   }
 
   const handleAddSingleCode = (raw) => {
-    const code = trUpper(String(raw !== undefined ? raw : newSingleCodeInput).trim())
+    const code = normalizeKlipsName(raw !== undefined ? raw : newSingleCodeInput)
     if (!code) return
     if (parsedSingleCodes.map(trUpper).includes(code)) {
       alert(dispTr(`"${code}" zaten düz renkler listesinde mevcut!`))
       return
     }
     const nextList = sortTr([...parsedSingleCodes, code])
-    persistCodes(nextList, parsedDualCodes, `"${code}" düz klipsler listesine eklendi`)
+    persistKlipsLists(nextList, parsedDualCodes)
     setNewSingleCodeInput('')
+    onNotify?.(`✅ Eklendi ve kaydedildi: ${code}`)
   }
 
   const handleDeleteSingleCode = (code) => {
@@ -369,29 +381,26 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
         return
       }
       onRenameKlips?.(code, '')
-      const nextList = parsedSingleCodes.filter(c => trUpper(c) !== trUpper(code))
-      setSingleCodes(nextList.join(', '))
-      return
     }
     const nextList = parsedSingleCodes.filter(c => trUpper(c) !== trUpper(code))
-    persistCodes(nextList, parsedDualCodes, `"${code}" düz klipsler listesinden silindi`)
+    persistKlipsLists(nextList, parsedDualCodes)
   }
 
   const handleRenameSingleCode = (oldCode) => {
     const newName = window.prompt(dispTr(`"${oldCode}" klipsi için yeni ad girin:`), oldCode)
     if (!newName || !newName.trim() || trUpper(newName.trim()) === trUpper(oldCode)) return
-    const target = trUpper(newName.trim())
+    const target = normalizeKlipsName(newName)
     onRenameKlips?.(oldCode, target)
     const nextList = parsedSingleCodes.map(c => trUpper(c) === trUpper(oldCode) ? target : c)
-    setSingleCodes(sortTr(nextList).join(', '))
+    persistKlipsLists(sortTr(nextList), parsedDualCodes)
   }
 
   const handleAddDualCode = (raw) => {
-    const code = trUpper(String(raw !== undefined ? raw : newDualCodeInput).trim())
-    if (!code) return
+    const code = normalizeKlipsName(raw !== undefined ? raw : newDualCodeInput)
+    if (!code) return false
     if (parsedDualCodes.map(trUpper).includes(code)) {
       alert(dispTr(`"${code}" zaten çift renkler listesinde mevcut!`))
-      return
+      return false
     }
     // Mükerrer / Ters kombinasyon denetimi:
     const candKey = canonicalDualKey(code)
@@ -404,12 +413,15 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
       return false
     })
     if (existingMatch) {
-      alert(dispTr(`"${existingMatch}" zaten listede kayıtlı!\nAynı kümes için aynı renk kombinasyonu ("${code}") tekrar eklenemez.`))
-      return
+      if (!window.confirm(dispTr(`⚠️ "${existingMatch}" zaten listede kayıtlı!\n"${code}" bunun ters kombinasyonudur.\n\nYine de eklemek istiyor musunuz?`))) {
+        return false
+      }
     }
     const nextList = sortTr([...parsedDualCodes, code])
-    persistCodes(parsedSingleCodes, nextList, `"${code}" çift renk klipsler listesine eklendi`)
+    persistKlipsLists(parsedSingleCodes, nextList)
     setNewDualCodeInput('')
+    onNotify?.(`✅ Eklendi ve kaydedildi: ${code}`)
+    return true
   }
 
   const handleDeleteDualCode = (code) => {
@@ -419,21 +431,18 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
         return
       }
       onRenameKlips?.(code, '')
-      const nextList = parsedDualCodes.filter(c => trUpper(c) !== trUpper(code))
-      setDualCodes(nextList.join(', '))
-      return
     }
     const nextList = parsedDualCodes.filter(c => trUpper(c) !== trUpper(code))
-    persistCodes(parsedSingleCodes, nextList, `"${code}" çift renk klipsler listesinden silindi`)
+    persistKlipsLists(parsedSingleCodes, nextList)
   }
 
   const handleRenameDualCode = (oldCode) => {
     const newName = window.prompt(dispTr(`"${oldCode}" çift renk klipsi için yeni ad girin:`), oldCode)
     if (!newName || !newName.trim() || trUpper(newName.trim()) === trUpper(oldCode)) return
-    const target = trUpper(newName.trim())
+    const target = normalizeKlipsName(newName)
     onRenameKlips?.(oldCode, target)
     const nextList = parsedDualCodes.map(c => trUpper(c) === trUpper(oldCode) ? target : c)
-    setDualCodes(sortTr(nextList).join(', '))
+    persistKlipsLists(parsedSingleCodes, sortTr(nextList))
   }
 
   const renderColorCard = (code, type = 'single') => {
@@ -939,8 +948,8 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
                             type="button"
                             className="btn small"
                             style={{ fontSize: 11, padding: '4px 8px' }}
-                            onClick={() => code.includes('-') ? handleAddDualCode(code) : handleAddSingleCode(code)}
-                            title={dispTr(code.includes('-') ? 'Bu kodu çift renk klipsler listesine ekler' : 'Bu kodu düz klipsler listesine ekler')}
+                            onClick={() => handleAddSingleCode(code)}
+                            title={dispTr('Bu kodu düz klipsler listesine ekler')}
                           >
                             ➕ {dispTr('Ayarlara Ekle')}
                           </button>
@@ -1003,6 +1012,48 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
                     style={{ width: 18, height: 18, cursor: 'pointer', accentColor: 'var(--accent)' }}
                   />
                   <span>{dispTr('🎨 Çift Renkleri Göster')} ({parsedDualCodes.length})</span>
+                </label>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    cursor: 'pointer',
+                    margin: 0,
+                    fontWeight: 600,
+                    fontSize: 13,
+                    userSelect: 'none'
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={showCoopCinsi}
+                    onChange={e => setShowCoopCinsi(e.target.checked)}
+                    style={{ width: 18, height: 18, cursor: 'pointer', accentColor: 'var(--accent)' }}
+                  />
+                  <span>{dispTr('🕊️ Cinsleri Göster')} ({coopsForCinsi.length})</span>
+                </label>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    cursor: 'pointer',
+                    margin: 0,
+                    fontWeight: 600,
+                    fontSize: 13,
+                    userSelect: 'none'
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={showMedCategories}
+                    onChange={e => setShowMedCategories(e.target.checked)}
+                    style={{ width: 18, height: 18, cursor: 'pointer', accentColor: 'var(--accent)' }}
+                  />
+                  <span>{dispTr('💊 İlaç Kategorilerini Göster')}</span>
                 </label>
               </div>
 
@@ -1190,7 +1241,7 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
                           <span>{dispTr('⚠️ MÜKERRER / TERS KOMBİNASYON TESPİT EDİLDİ:')}</span>
                         </div>
                         <div>
-                          {dispTr('Aynı kümes için aynı renkler ters sırada dahi olsa 2 kez girilemez. Lütfen mükerrer olanı silin:')}
+                          {dispTr('Aşağıdaki renkler ters sırada zaten listede var (onaylarsanız yine de kaydedebilirsiniz):')}
                         </div>
                         <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
                           {dualDuplicates.map((dup, idx) => (
@@ -1424,37 +1475,60 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
                   </div>
                 )}
 
-                <div className="field wide" style={{ marginTop: 4 }}>
-                  <label>{dispTr('Cinsler - Kümes Bazında (virgülle)')}</label>
-                  {coopsForCinsi.map(c => (
-                    <div key={c.id} style={{ marginTop: 8 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                        <span style={{ width: 10, height: 10, borderRadius: '50%', background: c.color, flex: '0 0 auto' }} />
-                        <b style={{ fontSize: 12 }}>{dispTr(c.name)}</b>
-                      </div>
-                      <input
-                        value={coopCinsiText[c.id] || ''}
-                        onChange={e => setCoopCinsiText({ ...coopCinsiText, [c.id]: e.target.value })}
-                        placeholder={dispTr('ÖRN. BEYAZ, ÇAKAL, LİMONİ')}
-                      />
-                    </div>
-                  ))}
-                  <p className="hint" style={{ marginTop: 6, fontSize: 12 }}>
-                    {dispTr('Her kümesin cins listesi ayrıdır; bir kümesin cinsleri diğer kümeslerde görünmez. Klips renkleri ortaktır.')}
-                  </p>
-                </div>
+                {showCoopCinsi && (
+                  <div className="field wide" style={{ marginTop: 4 }}>
+                    <label>{dispTr('Cinsler - Kümes Bazında (virgülle)')}</label>
+                    {coopsForCinsi.map(c => {
+                      const isOpen = openCinsiCoops.has(c.id)
+                      const cinsiCount = (coopCinsiText[c.id] || '').split(',').map(s => s.trim()).filter(Boolean).length
+                      return (
+                        <div key={c.id} style={{ marginTop: 8, border: '1px solid var(--line)', borderRadius: 8, padding: '6px 10px', background: 'var(--panel-2)' }}>
+                          <div
+                            onClick={() => setOpenCinsiCoops(prev => {
+                              const next = new Set(prev)
+                              if (next.has(c.id)) next.delete(c.id)
+                              else next.add(c.id)
+                              return next
+                            })}
+                            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer', userSelect: 'none' }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <span style={{ width: 10, height: 10, borderRadius: '50%', background: c.color, flex: '0 0 auto' }} />
+                              <b style={{ fontSize: 12.5 }}>{dispTr(c.name)}</b>
+                              <span className="muted" style={{ fontSize: 11 }}>({cinsiCount})</span>
+                            </div>
+                            <span style={{ fontSize: 11, color: 'var(--muted)' }}>{isOpen ? '▲' : '▼'}</span>
+                          </div>
+                          {isOpen && (
+                            <input
+                              style={{ marginTop: 8 }}
+                              value={coopCinsiText[c.id] || ''}
+                              onChange={e => setCoopCinsiText({ ...coopCinsiText, [c.id]: e.target.value })}
+                              placeholder={dispTr('ÖRN. BEYAZ, ÇAKAL, LİMONİ')}
+                            />
+                          )}
+                        </div>
+                      )
+                    })}
+                    <p className="hint" style={{ marginTop: 6, fontSize: 12 }}>
+                      {dispTr('Her kümesin cins listesi ayrıdır; bir kümesin cinsleri diğer kümeslerde görünmez. Klips renkleri ortaktır.')}
+                    </p>
+                  </div>
+                )}
 
-                <div className="field wide" style={{ marginTop: 6 }}>
-                  <label>{dispTr('İLAÇ & HASTALIK KATEGORİLERİ (virgülle)')}</label>
-                  <input
-                    value={medCategories}
-                    onChange={e => setMedCategories(e.target.value)}
-                    placeholder={dispTr('Örn: GÖZ SULANMASI, HIRILTI, KANAT TUTULMASI, KURSAK MANTARI, SALMONELLA')}
-                  />
-                  <p className="hint" style={{ marginTop: 4, fontSize: 12 }}>
-                    {dispTr('İlaç & Aşı sekmesindeki filtreleme butonları burada girdiğiniz kategorilere göre listelenir.')}
-                  </p>
-                </div>
+                {showMedCategories && (
+                  <div className="field wide" style={{ marginTop: 6 }}>
+                    <label>{dispTr('İLAÇ & HASTALIK KATEGORİLERİ (virgülle)')}</label>
+                    <input
+                      value={medCategories}
+                      onChange={e => setMedCategories(e.target.value)}
+                      placeholder={dispTr('Örn: GÖZ SULANMASI, HIRILTI, KANAT TUTULMASI, KURSAK MANTARI, SALMONELLA')}
+                    />
+                    <p className="hint" style={{ marginTop: 4, fontSize: 12 }}>
+                      {dispTr('İlaç & Aşı sekmesindeki filtreleme butonları burada girdiğiniz kategorilere göre listelenir.')}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="form-actions center" style={{ marginTop: 16 }}>
@@ -1462,6 +1536,39 @@ export default function Backup({ db, account, activeCoopId, onSaveSettings, onRe
                   {dispTr('Ayarları Kaydet')}
                 </button>
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* 1B. KART: KLİPS RENK KOMBİNASYONLARI & BASKI PLANLAYICI */}
+        <div className={`settings-card ${openCards.has('combinations') ? 'open' : ''}`}>
+          <div className="settings-card-head" onClick={() => toggleCard('combinations')}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
+              <span style={{ fontSize: 22, lineHeight: 1 }}>🧬</span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="settings-card-title">{dispTr('KLİPS RENK KOMBİNASYONLARI')}</div>
+                <div className="settings-card-sub">
+                  {dispTr('Elimde olanlar, basılacak yeni kombinasyonlar, acil değişecekler ve 4-filament yazıcı planlayıcı')}
+                </div>
+              </div>
+            </div>
+            <span className="settings-card-arrow">▼</span>
+          </div>
+
+          {openCards.has('combinations') && (
+            <div className="settings-card-body">
+              <KlipsCombinationsCard
+                db={db}
+                parsedSingleCodes={parsedSingleCodes}
+                parsedDualCodes={parsedDualCodes}
+                onAddDualCode={(code) => {
+                  handleAddDualCode(code)
+                }}
+                onSaveComboConfig={(cfg) => {
+                  onSaveSettings({ ...db.settings, klipsComboConfig: cfg })
+                }}
+                onNotify={onNotify}
+              />
             </div>
           )}
         </div>

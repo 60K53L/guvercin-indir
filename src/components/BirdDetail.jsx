@@ -2062,11 +2062,11 @@ function MateAssign({ bird, db, allDb, durum = 'simdi', onCancel, onSave }) {
     }).sort(compareBirds)
   }, [bySex, durum, formerIds, currentMateId, matedIds])
   const hiddenMated = bySex.length - candidates.length
-  const mate = byId(relationDb.birds, mateId)
-  const kinship = mate ? relationshipCoefficient(relationDb.birds, bird, mate) : 0
+  const mate = useMemo(() => byId(relationDb.birds, mateId), [relationDb.birds, mateId])
+  const kinship = useMemo(() => (mate ? relationshipCoefficient(relationDb.birds, bird, mate) : 0), [relationDb.birds, bird, mate])
   // Seçilen kuşla arasındaki soy bağı: "ANNESİ", "KARDEŞİ", "AMCASI"…
-  const rel = mate ? relationLabel(relationDb.birds, bird, mate) : ''
-  const sharedKids = mate ? sharedOffspring(relationDb.birds, bird, mate) : []
+  const rel = useMemo(() => (mate ? relationLabel(relationDb.birds, bird, mate) : ''), [relationDb.birds, bird, mate])
+  const sharedKids = useMemo(() => (mate ? sharedOffspring(relationDb.birds, bird, mate) : []), [relationDb.birds, bird, mate])
 
   function submit(e) {
     e.preventDefault()

@@ -228,6 +228,7 @@ const COLOR_WORDS = [
   ['MAVI KOYU', '#1d4ed8'],
   ['NEON MAVI', '#06b6d4'],
   ['MAVI NEON', '#06b6d4'],
+  ['KARAMEL', '#b58a63'],
   ['SUTLU KAHVERENGI', '#b58a63'],
   ['SUTLU KAHVE', '#b58a63'],
   ['KOYU KAHVERENGI', '#583115'],
@@ -416,6 +417,17 @@ export function ringMatch(text) {
     }
   }
 
+  // Özel 4 renkli CMYK geçici taşıma slotu: "BOŞ SLOT"
+  if (t.includes('BOS SLOT')) {
+    return {
+      kelime: 'BOŞ SLOT',
+      color: '#06b6d4',
+      isDual: true,
+      isQuad: true,
+      colors: ['#06b6d4', '#ec4899', '#facc15', '#18181b']
+    }
+  }
+
   // "BEYAZ KIRMIZILARDAN" ve "BEYAZ SARILARDAN" kostüm türü olarak DÜZ BEYAZDIR.
   if (t.includes('BEYAZ KIRMIZILARDAN') || t.includes('BEYAZ SARILARDAN') || t.includes('BEYAZ KIRMIZILAR') || t.includes('BEYAZ SARILAR')) {
     return { kelime: 'BEYAZ', color: '#f4f7fb', isDual: false }
@@ -520,6 +532,20 @@ export function ringChip(text) {
       yazi: inkFor(m.color),
       isDual: false,
       isDark: inkFor(m.color) === '#ffffff'
+    }
+  }
+
+  // 4 Renkli CMYK Rozet (BOŞ SLOT)
+  if (m.isQuad && Array.isArray(m.colors) && m.colors.length === 4) {
+    const [c1, c2, c3, c4] = m.colors
+    return {
+      kelime: m.kelime,
+      isDual: true,
+      isQuad: true,
+      dolgu: `linear-gradient(135deg, ${c1} 0%, ${c1} 25%, ${c2} 25%, ${c2} 50%, ${c3} 50%, ${c3} 75%, ${c4} 75%, ${c4} 100%)`,
+      yazi: '#ffffff',
+      textShadow: '0 0 2px #000000, 0 1px 2px #000000, 1px 0 2px #000000, 0 0 4px #000000',
+      isDark: true
     }
   }
 
@@ -1161,13 +1187,33 @@ export const kinshipPct = v => `${(v * 100).toFixed(1).replace('.', ',')}%`
  * 4) Numara doğal sırayla: 01, 02, 10 (10, 2'den sonra gelir).
  * 5) Son eşitlikte cinsiyet.
  */
+export function isEmptySlotKlips(code) {
+  return trSearch(code || '').includes('BOS SLOT')
+}
+
+export function isTripleKlipsCode(code) {
+  const c = String(code || '').trim()
+  if (!c) return false
+  return Boolean(ringMatch(c)?.isTriple) || trSearch(c).includes('KIRMIZI SARI SIYAH')
+}
+
 export function compareBirds(a, b) {
   // 1) giden kuşlar her zaman en sonda
   const ai = isGone(a) ? 1 : 0
   const bi = isGone(b) ? 1 : 0
   if (ai !== bi) return ai - bi
 
-  // 2) kod grubu: tüm GC'ler değil, her kod kendi içinde sıralanır
+  // 2) BOŞ SLOT klips sıralamasında en altta (3 renklilerden de sonra)
+  const ae = isEmptySlotKlips(a.code) ? 1 : 0
+  const be = isEmptySlotKlips(b.code) ? 1 : 0
+  if (ae !== be) return ae - be
+
+  // 3) 3 renkli klipsler (örn. KIRMIZI-SARI-SİYAH) diğer klipslerden sonra, en altta
+  const at = isTripleKlipsCode(a.code) ? 1 : 0
+  const bt = isTripleKlipsCode(b.code) ? 1 : 0
+  if (at !== bt) return at - bt
+
+  // 3) kod grubu: tüm GC'ler değil, her kod kendi içinde sıralanır
   const ac = String(a.code || '').trim().toLocaleUpperCase('tr-TR')
   const bc = String(b.code || '').trim().toLocaleUpperCase('tr-TR')
   if (ac !== bc) return ac.localeCompare(bc, 'tr', { sensitivity: 'base' })
@@ -1544,22 +1590,17 @@ export function getVaccineInfo(bird, pairingsOrMap) {
   let d1 = bird.asiDose1
   let d2 = bird.asiDose2
 
-  // KESİN KURAL: Damızlık ya da mevcutta eşi olan tüm kuşlar 2 doz aşılandı olarak işaretlenir
-  if (isDamizlik || isMated) {
-    d1 = true
-    d2 = true
-  } else if (d1 === undefined && d2 === undefined) {
-    if (isChick) {
-      d1 = false
-      d2 = false
-    } else {
-      // Diğer yetişkin kuşlar
-      d1 = true
-      d2 = true
-    }
-  } else {
+  // Kayıtlı asiDose1/asiDose2 değeri varsa her zaman doğrudan onu kullan;
+  // yalnızca alanı hiç tanımlanmamış eski kayıtlarda damızlık/eşli ise aşılandı say.
+  if (d1 !== undefined || d2 !== undefined) {
     d1 = Boolean(d1)
     d2 = Boolean(d2)
+  } else if (isDamizlik || isMated) {
+    d1 = true
+    d2 = true
+  } else {
+    d1 = false
+    d2 = false
   }
 
   if (d1 && d2) {
@@ -1673,28 +1714,73 @@ export function treatmentDurationDays(startDate, endDate) {
 
 // -------------------------------------------------- KOSTÜM & RENK GENETİĞİ VE KAPAK ALTI ANALİZİ
 export const COSTUME_TYPES = [
-  { id: 'CAKAL', label: 'ÇAKAL (DÜZ KAHVERENGİ / KIRMIZI)', series: 'kirmizi', pattern: 'duz', color: '#8a5a34', bg: '#8a5a3422' },
-  { id: 'KIRMIZI_KOMPLE', label: 'KIRMIZI KOMPLE (BOYUN & GÖĞÜS BEYAZ)', series: 'kirmizi', pattern: 'komple', color: '#e8434f', bg: '#e8434f22' },
-  { id: 'LIMONI', label: 'LİMONİ (DÜZ SARI)', series: 'sari', pattern: 'duz', color: '#eab308', bg: '#eab30822' },
-  { id: 'SARI_KOMPLE', label: 'SARI KOMPLE (BOYUN & GÖĞÜS BEYAZ)', series: 'sari', pattern: 'komple', color: '#facc15', bg: '#facc1522' },
-  { id: 'BEYAZ', label: 'DÜZ BEYAZ', series: 'beyaz', pattern: 'beyaz', color: '#f8fafc', bg: '#ffffff18' },
-  { id: 'DIGER', label: 'DİĞER / FARKLI RENK', series: 'diger', pattern: 'diger', color: '#94a3b8', bg: '#94a3b822' }
+  { id: 'CAKAL', label: 'ÇAKAL (DÜZ KAHVERENGİ / KIRMIZI)', breedName: 'ÇAKAL', series: 'kirmizi', pattern: 'duz', color: '#8a5a34', bg: '#8a5a3422' },
+  { id: 'KIRMIZI_KOMPLE', label: 'KIRMIZI KOMPLE (BOYUN & GÖĞÜS BEYAZ)', breedName: 'KIRMIZI KOMPLE', series: 'kirmizi', pattern: 'komple', color: '#e8434f', bg: '#e8434f22' },
+  { id: 'BEYAZ_KIRMIZILARDAN', label: 'BEYAZ KIRMIZILARDAN', breedName: 'BEYAZ KIRMIZILARDAN', series: 'kirmizi', pattern: 'beyaz', color: '#f8fafc', bg: '#e8434f18' },
+  { id: 'LIMONI', label: 'LİMONİ (DÜZ SARI)', breedName: 'LİMONİ', series: 'sari', pattern: 'duz', color: '#eab308', bg: '#eab30822' },
+  { id: 'SARI_KOMPLE', label: 'SARI KOMPLE (BOYUN & GÖĞÜS BEYAZ)', breedName: 'SARI KOMPLE', series: 'sari', pattern: 'komple', color: '#facc15', bg: '#facc1522' },
+  { id: 'BEYAZ_SARILARDAN', label: 'BEYAZ SARILARDAN', breedName: 'BEYAZ SARILARDAN', series: 'sari', pattern: 'beyaz', color: '#f8fafc', bg: '#eab30818' },
+  { id: 'KULLU_LIMONI', label: 'KÜLLÜ LİMONİ', breedName: 'KÜLLÜ LİMONİ', series: 'sari', pattern: 'duz', color: '#a8a29e', bg: '#eab30818' },
+  { id: 'KULLU_SARI_KOMPLE', label: 'KÜLLÜ SARI KOMPLE', breedName: 'KÜLLÜ SARI KOMPLE', series: 'sari', pattern: 'komple', color: '#ca8a04', bg: '#ca8a0422' },
+  { id: 'BEYAZ', label: 'DÜZ BEYAZ', breedName: 'BEYAZ', series: 'beyaz', pattern: 'beyaz', color: '#f8fafc', bg: '#ffffff18' },
+  { id: 'JOKER', label: 'JOKER', breedName: 'JOKER', series: 'kirmizi', pattern: 'komple', color: '#f43f5e', bg: '#f43f5e22' },
+  { id: 'CIKOLATA', label: 'ÇİKOLATA', breedName: 'ÇİKOLATA', series: 'diger', pattern: 'duz', color: '#78350f', bg: '#78350f22' },
+  { id: 'KIRMIZI_TIP', label: 'KIRMIZI TİP', breedName: 'KIRMIZI TİP', series: 'tip', pattern: 'tip', color: '#dc2626', bg: '#dc262622' },
+  { id: 'SARI_TIP', label: 'SARI TİP', breedName: 'SARI TİP', series: 'tip', pattern: 'tip', color: '#eab308', bg: '#eab30822' },
+  { id: 'KARA_TIP', label: 'KARA TİP', breedName: 'KARA TİP', series: 'tip', pattern: 'tip', color: '#334155', bg: '#33415522' },
+  { id: 'MAVI_TIP', label: 'MAVİ TİP', breedName: 'MAVİ TİP', series: 'tip', pattern: 'tip', color: '#2563eb', bg: '#2563eb22' },
+  { id: 'KIRMIZI_BANGO', label: 'KIRMIZI BANGO', breedName: 'KIRMIZI BANGO', series: 'bango', pattern: 'bango', color: '#e11d48', bg: '#e11d4822' },
+  { id: 'SARI_BANGO', label: 'SARI BANGO', breedName: 'SARI BANGO', series: 'bango', pattern: 'bango', color: '#f59e0b', bg: '#f59e0b22' },
+  { id: 'SARI_KANAT_MISRI', label: 'SARI KANAT MISRİ', breedName: 'SARI KANAT MISRİ', series: 'misri', pattern: 'kanat', color: '#eab308', bg: '#eab30822' },
+  { id: 'KIRMIZI_KANAT_MISRI', label: 'KIRMIZI KANAT MISRİ', breedName: 'KIRMIZI KANAT MISRİ', series: 'misri', pattern: 'kanat', color: '#dc2626', bg: '#dc262622' },
+  { id: 'KARA_KANAT', label: 'KARA KANAT', breedName: 'KARA KANAT', series: 'misri', pattern: 'kanat', color: '#334155', bg: '#33415522' },
+  { id: 'MAVI_KANAT', label: 'MAVİ KANAT', breedName: 'MAVİ KANAT', series: 'misri', pattern: 'kanat', color: '#3b82f6', bg: '#3b82f622' },
+  { id: 'DIGER', label: 'DİĞER / FARKLI RENK', breedName: 'DİĞER', series: 'diger', pattern: 'diger', color: '#94a3b8', bg: '#94a3b822' }
 ]
 
 export function detectCostumeType(bird) {
   if (!bird) return 'CAKAL'
-  const text = trUpper(`${bird.color || ''} ${bird.cinsi || ''} ${bird.name || ''} ${bird.code || ''}`)
+  // Kuşun cinsi (tüy/kıyafet) bilgisi varsa YALNIZCA onu kullan;
+  // bird.color ve bird.code klips rengini (örn. "KIRMIZI-SARI KLİPS") taşıdığı için kostüm tespitini bozmamalıdır.
+  const cinsiText = trUpper(bird.cinsi || '').trim()
+  const fallbackColor = (bird.color && !trUpper(bird.color).includes('KLİPS') && !trUpper(bird.color).includes('KLIPS'))
+    ? trUpper(bird.color).trim()
+    : ''
+  const text = cinsiText || fallbackColor || trUpper(bird.name || '').trim()
+  if (!text) return 'CAKAL'
 
-  // "BEYAZ KIRMIZILARDAN" ve "BEYAZ SARILARDAN" türü DÜZ BEYAZDIR
-  if (text.includes('BEYAZ KIRMIZILARDAN') || text.includes('BEYAZ SARILARDAN') || text.includes('BEYAZ KIRMIZILAR') || text.includes('BEYAZ SARILAR')) {
-    return 'BEYAZ'
+  // "BEYAZ KIRMIZILARDAN" ve "BEYAZ SARILARDAN" ayrı beyaz hatlarıdır
+  if (text.includes('BEYAZ KIRMIZILAR')) return 'BEYAZ_KIRMIZILARDAN'
+  if (text.includes('BEYAZ SARILAR')) return 'BEYAZ_SARILARDAN'
+
+  // TİP, BANGO, MISRİ, JOKER, ÇİKOLATA
+  if (text.includes('TİP') || text.includes('TIP')) {
+    if (text.includes('SARI')) return 'SARI_TIP'
+    if (text.includes('KARA') || text.includes('SİYAH') || text.includes('SIYAH')) return 'KARA_TIP'
+    if (text.includes('MAVİ') || text.includes('MAVI')) return 'MAVI_TIP'
+    return 'KIRMIZI_TIP'
   }
+  if (text.includes('BANGO')) {
+    if (text.includes('SARI')) return 'SARI_BANGO'
+    return 'KIRMIZI_BANGO'
+  }
+  if (text.includes('MISRİ') || text.includes('MISRI') || text.includes('KANAT')) {
+    if (text.includes('SARI')) return 'SARI_KANAT_MISRI'
+    if (text.includes('KIRMIZI')) return 'KIRMIZI_KANAT_MISRI'
+    if (text.includes('KARA') || text.includes('SİYAH')) return 'KARA_KANAT'
+    if (text.includes('MAVİ') || text.includes('MAVI')) return 'MAVI_KANAT'
+  }
+  if (text.includes('JOKER')) return 'JOKER'
+  if (text.includes('ÇİKOLATA') || text.includes('CIKOLATA')) return 'CIKOLATA'
 
+  const isKullu = text.includes('KÜLLÜ') || text.includes('KULLU')
   const isKomple = text.includes('KOMPLE')
   const isSari = text.includes('SARI') || text.includes('LİMON') || text.includes('LIMON')
   const isBeyaz = text.includes('BEYAZ') && !isKomple
   const isCakal = text.includes('ÇAKAL') || text.includes('CAKAL') || text.includes('KAHVE') || text.includes('KIRMIZI')
 
+  if (isKullu && isKomple && isSari) return 'KULLU_SARI_KOMPLE'
+  if (isKullu && isSari) return 'KULLU_LIMONI'
   if (isKomple) {
     if (isSari) return 'SARI_KOMPLE'
     return 'KIRMIZI_KOMPLE'
@@ -1705,9 +1791,331 @@ export function detectCostumeType(bird) {
   return 'CAKAL'
 }
 
-export function analyzeCostumeMating(damTypeId, sireTypeId, damBird = null, sireBird = null) {
-  const dam = COSTUME_TYPES.find(c => c.id === damTypeId) || COSTUME_TYPES[0]
-  const sire = COSTUME_TYPES.find(c => c.id === sireTypeId) || COSTUME_TYPES[0]
+export function resolveCostumeEntry(typeOrBreed) {
+  if (!typeOrBreed) return COSTUME_TYPES[0]
+  const foundById = COSTUME_TYPES.find(c => c.id === typeOrBreed)
+  if (foundById) return foundById
+  const upper = trUpper(String(typeOrBreed)).trim()
+  const foundByBreed = COSTUME_TYPES.find(c => c.breedName === upper || c.label === upper)
+  if (foundByBreed) return foundByBreed
+  const fallbackId = detectCostumeType({ cinsi: upper })
+  const base = COSTUME_TYPES.find(c => c.id === fallbackId) || COSTUME_TYPES[COSTUME_TYPES.length - 1]
+  return {
+    ...base,
+    id: upper,
+    label: upper,
+    breedName: upper
+  }
+}
+
+function resolveBreedNameForMating(typeOrBreed, bird = null) {
+  if (typeOrBreed) {
+    const byIdMatch = COSTUME_TYPES.find(c => c.id === typeOrBreed)
+    if (byIdMatch) {
+      // Kuş seçiliyse ve manuel override yapılmamışsa kuşun tam cinsini koru
+      if (bird?.cinsi && detectCostumeType(bird) === byIdMatch.id) {
+        return trUpper(bird.cinsi).trim()
+      }
+      return byIdMatch.breedName
+    }
+    return trUpper(String(typeOrBreed)).trim()
+  }
+  if (bird?.cinsi) return trUpper(bird.cinsi).trim()
+  return ''
+}
+
+export function listAllEmpiricalPairStats(birds = []) {
+  if (!Array.isArray(birds) || birds.length === 0) return []
+  const pairMap = new Map()
+  for (const b of birds) {
+    const dam = b.damId ? byId(birds, b.damId) : null
+    const sire = b.sireId ? byId(birds, b.sireId) : null
+    const damBreed = trUpper(dam?.cinsi || b.damOutside?.cinsi || '').trim()
+    const sireBreed = trUpper(sire?.cinsi || b.sireOutside?.cinsi || '').trim()
+    const childBreed = trUpper(b.cinsi || '').trim()
+    if (!damBreed || !sireBreed || !childBreed) continue
+
+    const sorted = [damBreed, sireBreed].sort((a, x) => a.localeCompare(x, 'tr'))
+    const key = `${sorted[0]}::${sorted[1]}`
+    if (!pairMap.has(key)) {
+      pairMap.set(key, { pairKey: key, breedA: sorted[0], breedB: sorted[1], total: 0, counts: new Map() })
+    }
+    const entry = pairMap.get(key)
+    entry.total += 1
+    entry.counts.set(childBreed, (entry.counts.get(childBreed) || 0) + 1)
+  }
+
+  return Array.from(pairMap.values())
+    .map(p => ({
+      pairKey: p.pairKey,
+      breedA: p.breedA,
+      breedB: p.breedB,
+      total: p.total,
+      breakdown: Array.from(p.counts.entries())
+        .map(([label, count]) => ({
+          label,
+          count,
+          pct: Math.round((count / p.total) * 100)
+        }))
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'tr'))
+    }))
+    .sort((a, b) => b.total - a.total || a.breedA.localeCompare(b.breedA, 'tr'))
+}
+
+function getParentBreedPair(birds, bird) {
+  if (!bird) return { damBreed: '', sireBreed: '', sig: '' }
+  const d = bird.damId ? byId(birds, bird.damId) : null
+  const s = bird.sireId ? byId(birds, bird.sireId) : null
+  const damBreed = trUpper(d?.cinsi || bird.damOutside?.cinsi || '').trim()
+  const sireBreed = trUpper(s?.cinsi || bird.sireOutside?.cinsi || '').trim()
+  const parts = [damBreed, sireBreed].filter(Boolean).sort((a, b) => a.localeCompare(b, 'tr'))
+  return {
+    damBreed,
+    sireBreed,
+    sig: parts.length === 2 ? `${parts[0]}×${parts[1]}` : (parts[0] || '')
+  }
+}
+
+function getSiblingsList(birds, bird) {
+  if (!bird || !Array.isArray(birds)) return []
+  return birds.filter(other => {
+    if (!other || other.id === bird.id) return false
+    const sameDam = bird.damId && other.damId && bird.damId === other.damId
+    const sameSire = bird.sireId && other.sireId && bird.sireId === other.sireId
+    return Boolean(sameDam || sameSire)
+  })
+}
+
+function buildSourceEntry(key, label, weight, countsMap, total) {
+  const breakdown = Array.from(countsMap.entries())
+    .map(([breed, count]) => ({
+      label: breed,
+      count,
+      pct: Math.round((count / total) * 100)
+    }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'tr'))
+  return { key, label, weight, total, breakdown }
+}
+
+export function computeEmpiricalMatingStats(birds = [], damTypeOrBreed, sireTypeOrBreed, damBird = null, sireBird = null, options = {}) {
+  const opts = {
+    useParents: true,
+    useAncestry: true,
+    useSiblings: true,
+    useSharedChicks: true,
+    ...options
+  }
+  if (!Array.isArray(birds) || birds.length === 0) return null
+  const damBreed = resolveBreedNameForMating(damTypeOrBreed, damBird)
+  const sireBreed = resolveBreedNameForMating(sireTypeOrBreed, sireBird)
+  if (!damBreed || !sireBreed) return null
+
+  const sortedTarget = [damBreed, sireBreed].sort((a, b) => a.localeCompare(b, 'tr'))
+  const targetKey = `${sortedTarget[0]}::${sortedTarget[1]}`
+
+  const sources = []
+  const ancestryNotes = []
+
+  // 1. BU ÇİFTTEN ALINAN ÖNCEKİ YAVRULAR (Ağırlık: 3)
+  if (opts.useSharedChicks && damBird?.id && sireBird?.id) {
+    const sharedCounts = new Map()
+    let sharedTotal = 0
+    for (const b of birds) {
+      const cb = trUpper(b.cinsi || '').trim()
+      if (!cb) continue
+      const match = (b.damId === damBird.id && b.sireId === sireBird.id) ||
+        (b.damId === sireBird.id && b.sireId === damBird.id)
+      if (match) {
+        sharedTotal += 1
+        sharedCounts.set(cb, (sharedCounts.get(cb) || 0) + 1)
+      }
+    }
+    if (sharedTotal > 0) {
+      sources.push(buildSourceEntry('shared', 'Bu Çiftin Önceki Yavruları', 3, sharedCounts, sharedTotal))
+    }
+  }
+
+  // 2. SOY / BÜYÜKANNE-BÜYÜKBABA (2. KUŞAK) (Ağırlık: 2)
+  const damGrand = getParentBreedPair(birds, damBird)
+  const sireGrand = getParentBreedPair(birds, sireBird)
+  if (opts.useAncestry && (damGrand.sig || sireGrand.sig)) {
+    if (damGrand.sig) ancestryNotes.push(`Dişinin ebeveynleri: ${damGrand.sig}`)
+    if (sireGrand.sig) ancestryNotes.push(`Erkeğin ebeveynleri: ${sireGrand.sig}`)
+
+    // Taşıyıcılık kontrolü (kendi cinsinden farklı büyükanne/büyükbaba kanı)
+    const carriers = new Set()
+    for (const cb of [damGrand.damBreed, damGrand.sireBreed]) {
+      if (cb && cb !== damBreed) carriers.add(cb)
+    }
+    for (const cb of [sireGrand.damBreed, sireGrand.sireBreed]) {
+      if (cb && cb !== sireBreed) carriers.add(cb)
+    }
+    if (carriers.size > 0) {
+      ancestryNotes.push(`Soydan gelen taşıyıcı kanlar: ${Array.from(carriers).join(', ')}`)
+    }
+
+    const targetAncPair = [damGrand.sig, sireGrand.sig].filter(Boolean).sort((a, b) => a.localeCompare(b, 'tr')).join('::')
+    const ancCounts = new Map()
+    let ancTotal = 0
+    for (const b of birds) {
+      const d = b.damId ? byId(birds, b.damId) : null
+      const s = b.sireId ? byId(birds, b.sireId) : null
+      const db = trUpper(d?.cinsi || b.damOutside?.cinsi || '').trim()
+      const sb = trUpper(s?.cinsi || b.sireOutside?.cinsi || '').trim()
+      const cb = trUpper(b.cinsi || '').trim()
+      if (!db || !sb || !cb) continue
+      const pairKey = [db, sb].sort((a, x) => a.localeCompare(x, 'tr')).join('::')
+      if (pairKey !== targetKey) continue
+
+      const dSig = getParentBreedPair(birds, d).sig
+      const sSig = getParentBreedPair(birds, s).sig
+      const bAncPair = [dSig, sSig].filter(Boolean).sort((a, x) => a.localeCompare(x, 'tr')).join('::')
+      if (bAncPair && bAncPair === targetAncPair) {
+        ancTotal += 1
+        ancCounts.set(cb, (ancCounts.get(cb) || 0) + 1)
+      }
+    }
+    if (ancTotal > 0) {
+      sources.push(buildSourceEntry('ancestry', 'Aynı Soy Kökeni (2. Kuşak)', 2, ancCounts, ancTotal))
+    }
+  }
+
+  // 3. KARDEŞLERİ DAHİL ET (Ağırlık: 1.5)
+  if (opts.useSiblings && (damBird?.id || sireBird?.id)) {
+    const damSibs = getSiblingsList(birds, damBird)
+    const sireSibs = getSiblingsList(birds, sireBird)
+    const sibIdSet = new Set([...damSibs.map(x => x.id), ...sireSibs.map(x => x.id)])
+
+    // Kardeş renk dağılımı özeti
+    const summarizeSibs = (sibs, who) => {
+      if (sibs.length === 0) return
+      const m = new Map()
+      for (const x of sibs) {
+        const xc = trUpper(x.cinsi || '').trim()
+        if (xc) m.set(xc, (m.get(xc) || 0) + 1)
+      }
+      if (m.size > 0) {
+        const txt = Array.from(m.entries()).map(([k, v]) => `${v} ${k}`).join(', ')
+        ancestryNotes.push(`${who} kardeşleri (${sibs.length}): ${txt}`)
+      }
+    }
+    summarizeSibs(damSibs, 'Dişinin')
+    summarizeSibs(sireSibs, 'Erkeğin')
+
+    if (sibIdSet.size > 0) {
+      const sibCounts = new Map()
+      let sibTotal = 0
+      for (const b of birds) {
+        if (!sibIdSet.has(b.damId) && !sibIdSet.has(b.sireId)) continue
+        const d = b.damId ? byId(birds, b.damId) : null
+        const s = b.sireId ? byId(birds, b.sireId) : null
+        const db = trUpper(d?.cinsi || b.damOutside?.cinsi || '').trim()
+        const sb = trUpper(s?.cinsi || b.sireOutside?.cinsi || '').trim()
+        const cb = trUpper(b.cinsi || '').trim()
+        if (!db || !sb || !cb) continue
+        const pairKey = [db, sb].sort((a, x) => a.localeCompare(x, 'tr')).join('::')
+        if (pairKey === targetKey) {
+          sibTotal += 1
+          sibCounts.set(cb, (sibCounts.get(cb) || 0) + 1)
+        }
+      }
+      if (sibTotal > 0) {
+        sources.push(buildSourceEntry('siblings', 'Kardeş Eşleşmeleri', 1.5, sibCounts, sibTotal))
+      }
+    }
+  }
+
+  // 4. ANNE-BABA CİNSİ GENEL KÜMES İSTATİSTİĞİ (1. KUŞAK) (Ağırlık: 1)
+  if (opts.useParents) {
+    const allPairs = listAllEmpiricalPairStats(birds)
+    const exact = allPairs.find(p => p.pairKey === targetKey)
+    if (exact && exact.total > 0) {
+      const pCounts = new Map(exact.breakdown.map(x => [x.label, x.count]))
+      sources.push(buildSourceEntry('parents', 'Kümes Geneli (Anne-Baba Cinsi)', 1, pCounts, exact.total))
+    } else {
+      // Eğer tam cins eşleşmesi yoksa ama örn. "BEYAZ" seçilmişse, beyaz alt hatları dahil kostüm grubu eşleşmesine bak
+      const damType = COSTUME_TYPES.find(c => c.id === damTypeOrBreed)?.id || detectCostumeType({ cinsi: damBreed })
+      const sireType = COSTUME_TYPES.find(c => c.id === sireTypeOrBreed)?.id || detectCostumeType({ cinsi: sireBreed })
+      if (damType === 'BEYAZ' || sireType === 'BEYAZ') {
+        const normalizeWhite = t => (t === 'BEYAZ_KIRMIZILARDAN' || t === 'BEYAZ_SARILARDAN' ? 'BEYAZ' : t)
+        const tPair = [normalizeWhite(damType), normalizeWhite(sireType)].sort().join('::')
+        const groupCounts = new Map()
+        let groupTotal = 0
+        for (const b of birds) {
+          const d = b.damId ? byId(birds, b.damId) : null
+          const s = b.sireId ? byId(birds, b.sireId) : null
+          const db = trUpper(d?.cinsi || b.damOutside?.cinsi || '').trim()
+          const sb = trUpper(s?.cinsi || b.sireOutside?.cinsi || '').trim()
+          const cb = trUpper(b.cinsi || '').trim()
+          if (!db || !sb || !cb) continue
+          const bPair = [normalizeWhite(detectCostumeType({ cinsi: db })), normalizeWhite(detectCostumeType({ cinsi: sb }))].sort().join('::')
+          if (bPair === tPair) {
+            groupTotal += 1
+            groupCounts.set(cb, (groupCounts.get(cb) || 0) + 1)
+          }
+        }
+        if (groupTotal > 0) {
+          sources.push(buildSourceEntry('parents', 'Kümes Geneli (Beyaz Hatları Dahil)', 1, groupCounts, groupTotal))
+        }
+      }
+    }
+  }
+
+  if (sources.length === 0) {
+    return ancestryNotes.length > 0 ? { matchLevel: 'none', total: 0, sources: [], ancestryNotes, offspring: [] } : null
+  }
+
+  // Ağırlıklı birleşik oran hesabı
+  const totalWeight = sources.reduce((acc, s) => acc + s.weight, 0)
+  const combinedScore = new Map()
+  const rawCounts = new Map()
+  let maxSingleTotal = 0
+  for (const s of sources) {
+    if (s.total > maxSingleTotal) maxSingleTotal = s.total
+    for (const item of s.breakdown) {
+      const share = (item.count / s.total) * s.weight
+      combinedScore.set(item.label, (combinedScore.get(item.label) || 0) + share)
+      rawCounts.set(item.label, Math.max(rawCounts.get(item.label) || 0, item.count))
+    }
+  }
+
+  const offspring = Array.from(combinedScore.entries())
+    .map(([label, score]) => {
+      const pct = Math.round((score / totalWeight) * 100)
+      const bestCount = rawCounts.get(label) || 0
+      const totalMatched = sources.reduce((acc, s) => {
+        const found = s.breakdown.find(x => x.label === label)
+        return acc + (found ? found.count : 0)
+      }, 0)
+      const totalAll = sources.reduce((acc, s) => acc + s.total, 0)
+      const sourceDesc = sources.length === 1
+        ? `${sources[0].total} yavrudan ${bestCount} tanesi bu cinste`
+        : `${sources.length} kaynakta toplam ${totalAll} yavrunun ${totalMatched} tanesi bu cinste`
+      return {
+        label,
+        pct,
+        count: bestCount,
+        total: maxSingleTotal,
+        badge: sources.length === 1 ? `%${pct} (${bestCount}/${sources[0].total})` : `%${pct}`,
+        desc: sourceDesc,
+        isEmpirical: true
+      }
+    })
+    .sort((a, b) => b.pct - a.pct || b.count - a.count || a.label.localeCompare(b.label, 'tr'))
+
+  return {
+    matchLevel: sources[0].key,
+    pairLabel: `${damBreed} × ${sireBreed}`,
+    total: sources.reduce((acc, s) => Math.max(acc, s.total), 0),
+    sources,
+    ancestryNotes,
+    offspring
+  }
+}
+
+export function analyzeCostumeMating(damTypeId, sireTypeId, damBird = null, sireBird = null, birds = [], options = {}) {
+  const dam = resolveCostumeEntry(damTypeId)
+  const sire = resolveCostumeEntry(sireTypeId)
 
   // 1. KÜMES ISLAH KURALI (Renk serisi disiplini: Kırmızı x Kırmızı, Sarı x Sarı)
   let lineStatus = 'valid' // valid | warning | neutral
@@ -1720,6 +2128,7 @@ export function analyzeCostumeMating(damTypeId, sireTypeId, damBird = null, sire
   const isPureKirmizi = dam.series === 'kirmizi' && sire.series === 'kirmizi'
   const isPureSari = dam.series === 'sari' && sire.series === 'sari'
   const isWhiteInvolved = dam.series === 'beyaz' || sire.series === 'beyaz'
+  const isSameNonSayaSeries = (dam.series === sire.series) && ['tip', 'bango', 'misri'].includes(dam.series)
 
   if (hasKirmizi && hasSari) {
     lineStatus = 'warning'
@@ -1729,17 +2138,28 @@ export function analyzeCostumeMating(damTypeId, sireTypeId, damBird = null, sire
   } else if (isPureKirmizi) {
     lineStatus = 'valid'
     lineTitle = '✅ SAF KIRMIZI HATTI EŞLEŞMESİ'
-    lineDesc = 'Kırmızı varyasyonları kendi içinde eşleşiyor. Çakal ve Kırmızı Komple pigmenti tam güç korunur.'
+    lineDesc = 'Kırmızı varyasyonları kendi içinde eşleşiyor. Çakal, Kırmızı Komple ve Kırmızı Beyaz kanı tam güç korunur.'
     lineBadgeColor = '#10b981'
   } else if (isPureSari) {
     lineStatus = 'valid'
     lineTitle = '✅ SAF SARI HATTI EŞLEŞMESİ'
-    lineDesc = 'Sarı varyasyonları kendi içinde eşleşiyor. Limoni ve Sarı Komple renk parlaklığı korunur.'
+    lineDesc = 'Sarı varyasyonları kendi içinde eşleşiyor. Limoni, Sarı Komple ve Sarı Beyaz renk parlaklığı korunur.'
+    lineBadgeColor = '#10b981'
+  } else if (isSameNonSayaSeries) {
+    const groupLabel = dam.series === 'tip' ? 'TİP' : dam.series === 'bango' ? 'BANGO' : 'MISRİ / KANAT'
+    lineStatus = 'valid'
+    lineTitle = `✅ SAF ${groupLabel} HATTI EŞLEŞMESİ`
+    lineDesc = `${groupLabel} ırkı kendi hattı içinde eşleşiyor. Irk formu ve kanat/kafa deseni korunur.`
     lineBadgeColor = '#10b981'
   } else if (isWhiteInvolved) {
     lineStatus = 'neutral'
     lineTitle = 'ℹ️ BEYAZ İLE HAT AÇMA / TAZELEME EŞLEŞMESİ'
     lineDesc = 'Beyaz kanı deseni tazelemek ve parlatmak için kullanılır. Yavruların taşıyıcılık geçmişi kontrol edilmelidir.'
+    lineBadgeColor = '#38bdf8'
+  } else if (dam.series !== sire.series) {
+    lineStatus = 'neutral'
+    lineTitle = 'ℹ️ FARKLI IRK / RENK HATTI EŞLEŞMESİ'
+    lineDesc = 'Farklı renk veya ırk hatları eşleşiyor. Yavrular ebeveynlerin baskın genlerine göre dağılım gösterir.'
     lineBadgeColor = '#38bdf8'
   }
 
@@ -1802,12 +2222,24 @@ export function analyzeCostumeMating(damTypeId, sireTypeId, damBird = null, sire
     tailBg = '#38bdf818'
   }
 
-  // 3. YAVRU KIYAFET & RENK DAĞILIMI (Tahmini oranlar)
+  // 3. YAVRU KIYAFET & RENK DAĞILIMI (Önce gerçek kümes verisi, yoksa teorik oranlar)
+  const empirical = computeEmpiricalMatingStats(birds, damTypeId, sireTypeId, damBird, sireBird, options)
   let offspring = []
-  if (isDuzxDuz) {
+  let isEmpirical = false
+  let empiricalCount = 0
+  let empiricalPairLabel = ''
+  const empiricalSources = empirical?.sources || []
+  const ancestryNotes = empirical?.ancestryNotes || []
+
+  if (empirical && empirical.offspring && empirical.offspring.length > 0) {
+    offspring = empirical.offspring
+    isEmpirical = true
+    empiricalCount = empirical.total
+    empiricalPairLabel = empirical.pairLabel
+  } else if (isDuzxDuz) {
     const isS = dam.series === 'sari' || sire.series === 'sari'
     offspring = [
-      { label: isS ? 'DÜZ LİMONİ' : 'DÜZ ÇAKAL', pct: 100, desc: 'Lekesiz düz tüy, tam renk derinliği', badge: '%100' }
+      { label: isS ? 'LİMONİ' : 'ÇAKAL', pct: 100, desc: 'Lekesiz düz tüy, tam renk derinliği', badge: '%100' }
     ]
   } else if (isCakalxKomple) {
     const isS = dam.series === 'sari' || sire.series === 'sari'
@@ -1820,33 +2252,50 @@ export function analyzeCostumeMating(damTypeId, sireTypeId, damBird = null, sire
   } else if (isKomplexKomple) {
     const isS = dam.series === 'sari' || sire.series === 'sari'
     const kompleName = isS ? 'SARI KOMPLE' : 'KIRMIZI KOMPLE'
-    const duzName = isS ? 'DÜZ LİMONİ' : 'DÜZ ÇAKAL'
+    const duzName = isS ? 'LİMONİ' : 'ÇAKAL'
+    const whiteName = isS ? 'BEYAZ SARILARDAN' : 'BEYAZ KIRMIZILARDAN'
     offspring = [
-      { label: kompleName, pct: 75, desc: 'Boyun ve göğüs altı beyaz komple (%30 kapak altı gevşeme payı ile)', badge: '%75' },
-      { label: duzName, pct: 25, desc: 'Göğsü kapanmış düz lekesiz renk', badge: '%25' }
+      { label: kompleName, pct: 35, desc: 'Boyun ve göğüs altı beyaz komple', badge: '%35' },
+      { label: whiteName, pct: 35, desc: 'İki komple birleşiminden açılan beyaz yavru', badge: '%35' },
+      { label: duzName, pct: 30, desc: 'Göğsü kapanmış düz lekesiz renk', badge: '%30' }
     ]
   } else if (isDuzxBeyaz) {
     const isS = dam.series === 'sari' || sire.series === 'sari'
-    const duzName = isS ? 'DÜZ LİMONİ' : 'DÜZ ÇAKAL'
+    const kompleName = isS ? 'SARI KOMPLE' : 'KIRMIZI KOMPLE'
+    const duzName = isS ? 'LİMONİ' : 'ÇAKAL'
+    const whiteName = isS ? 'BEYAZ SARILARDAN' : 'BEYAZ KIRMIZILARDAN'
     offspring = [
-      { label: duzName, pct: 50, desc: 'Düz renk veya kapalı önlüklü yavru', badge: '%50' },
-      { label: 'DÜZ BEYAZ', pct: 50, desc: 'Beyaz renkli tüy', badge: '%50' }
+      { label: kompleName, pct: 50, desc: 'Kırmızı/Sarı kanlı beyaz ile düz eşleşmeden gelen komple', badge: '%50' },
+      { label: duzName, pct: 25, desc: 'Düz renk veya kapalı önlüklü yavru', badge: '%25' },
+      { label: whiteName, pct: 25, desc: 'Beyaz renkli tüy', badge: '%25' }
     ]
   } else if (isKomplexBeyaz) {
     const isS = dam.series === 'sari' || sire.series === 'sari'
     const kompleName = isS ? 'SARI KOMPLE' : 'KIRMIZI KOMPLE'
+    const whiteName = isS ? 'BEYAZ SARILARDAN' : 'BEYAZ KIRMIZILARDAN'
     offspring = [
-      { label: `${kompleName} (Geniş Beyazlı)`, pct: 50, desc: 'Kapak altı beyazlama ve sırta taşma riski yüksek', badge: '%50' },
-      { label: 'DÜZ BEYAZ', pct: 50, desc: 'Beyaz renkli tüy', badge: '%50' }
+      { label: kompleName, pct: 50, desc: 'Komple yavru (kapak altı kontrol edilmeli)', badge: '%50' },
+      { label: whiteName, pct: 50, desc: 'Beyaz renkli yavru', badge: '%50' }
     ]
   } else if (isBeyazxBeyaz) {
     offspring = [
-      { label: 'DÜZ BEYAZ', pct: 100, desc: 'Lekesiz beyaz tüy', badge: '%100' }
+      { label: 'BEYAZ', pct: 100, desc: 'Lekesiz beyaz tüy', badge: '%100' }
     ]
+  } else if (dam.series === 'tip' || sire.series === 'tip' || dam.series === 'bango' || sire.series === 'bango' || dam.series === 'misri' || sire.series === 'misri') {
+    if (dam.breedName === sire.breedName) {
+      offspring = [
+        { label: dam.breedName, pct: 100, desc: 'Safkan eşleşme — ebeveynle aynı ırk ve renk', badge: '%100' }
+      ]
+    } else {
+      offspring = [
+        { label: dam.breedName, pct: 50, desc: 'Anne hattı ırk/renk özelliği', badge: '%50' },
+        { label: sire.breedName, pct: 50, desc: 'Baba hattı ırk/renk özelliği', badge: '%50' }
+      ]
+    }
   } else {
     offspring = [
-      { label: 'KIRMIZI VEYA SARI KOMPLE', pct: 50, desc: 'Ebeveyn genlerine göre komple varyasyonu', badge: '%50' },
-      { label: 'DÜZ ÇAKAL / LİMONİ', pct: 50, desc: 'Düz renk varyasyonu', badge: '%50' }
+      { label: dam.breedName || 'KIRMIZI KOMPLE', pct: 50, desc: 'Anne hattı varyasyonu', badge: '%50' },
+      { label: sire.breedName || 'ÇAKAL', pct: 50, desc: 'Baba hattı varyasyonu', badge: '%50' }
     ]
   }
 
@@ -1876,6 +2325,11 @@ export function analyzeCostumeMating(damTypeId, sireTypeId, damBird = null, sire
     tailColor,
     tailBg,
     offspring,
+    isEmpirical,
+    empiricalCount,
+    empiricalPairLabel,
+    empiricalSources,
+    ancestryNotes,
     remedyTip
   }
 }
@@ -1886,4 +2340,19 @@ export function isAutoChickName(name) {
   return /\d+\s*(NOLU|NUMARALI)\s*(YUVALIK|ÇİFTHANE|CIFTHANE)\s*YAVRUSU/i.test(n) ||
     /^YAVRU(\s*[\d#]+|\s*\(.*?\))?$/i.test(n) ||
     /ALTINDA\s*YAVRU/i.test(n)
+}
+
+export function readSessionState(key, fallback = {}) {
+  try {
+    const raw = sessionStorage.getItem(key)
+    return raw ? JSON.parse(raw) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+export function writeSessionState(key, value) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value))
+  } catch {}
 }

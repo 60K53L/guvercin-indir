@@ -50,19 +50,18 @@ export default function BirdForm({
     const isDamizlik = effectiveInitStatus === 'damizlik'
     const isChick = effectiveInitStatus === 'yavru' || isChickBird({ ...norm, status: effectiveInitStatus }, isMatedBird)
     // Aşı başlangıç durumu:
-    // Damızlık ya da mevcutta eşi olan tüm kuşlar 2 doz aşılandı kabul edilir.
-    // Yeni veya mevcut yavru durumlu kuşlar aşısız (false/false) başlar; aşılarını kullanıcı kendisi ayarlar.
+    // Yeni eklenen kuşlar daima aşısız (false/false) başlar; kullanıcı isterse formdan işaretler.
+    // Mevcut kuşlarda kayıtlı asiDose1/asiDose2 değeri korunur; yalnızca eski tanımsız kayıtlarda damızlık/eşli ise aşılandı sayılır.
     let initDose1 = false
     let initDose2 = false
-    if (isDamizlik || isMatedBird) {
-      initDose1 = true
-      initDose2 = true
-    } else if (norm?.asiDose1 !== undefined || norm?.asiDose2 !== undefined) {
-      initDose1 = Boolean(norm?.asiDose1)
-      initDose2 = Boolean(norm?.asiDose2)
-    } else if (!isChick) {
-      initDose1 = true
-      initDose2 = true
+    if (bird?.id) {
+      if (norm?.asiDose1 !== undefined || norm?.asiDose2 !== undefined) {
+        initDose1 = Boolean(norm?.asiDose1)
+        initDose2 = Boolean(norm?.asiDose2)
+      } else if (isDamizlik || isMatedBird) {
+        initDose1 = true
+        initDose2 = true
+      }
     }
 
     return {
@@ -87,6 +86,9 @@ export default function BirdForm({
   })
   const [showDualKlips, setShowDualKlips] = useState(() => Boolean(isDualCode(f.rightCode) || isDualCode(f.leftCode)))
   const [moveFamilyWithCoop, setMoveFamilyWithCoop] = useState(true)
+  const [syncMateKlips, setSyncMateKlips] = useState(false)
+  const [syncChicksKlips, setSyncChicksKlips] = useState(false)
+  const initialRightCodeRef = useRef(trUpper((f.rightCode || '').trim()))
   const wasOriginallyChick = useRef(Boolean(bird?.id && (bird?.status === 'yavru' || bird?.sex === '?')))
   const [err, setErr] = useState('')
 
@@ -355,15 +357,15 @@ export default function BirdForm({
       fosterParentId: (f.fosterParentId || '').trim(),
       damOutside: normalizeExternalParent(f.damOutside, f.damId),
       sireOutside: normalizeExternalParent(f.sireOutside, f.sireId),
-      asiDose1: (f.status === 'damizlik' || isMated || Boolean(effectiveMateId)) ? true : Boolean(f.asiDose1),
-      asiDose2: (f.status === 'damizlik' || isMated || Boolean(effectiveMateId)) ? true : Boolean(f.asiDose2),
-      asiDose1Date: (f.status === 'damizlik' || isMated || Boolean(effectiveMateId))
-        ? (f.asiDose1Date || '2026-11-12')
-        : (f.asiDose1 ? (f.asiDose1Date || new Date().toISOString().slice(0, 10)) : ''),
-      asiDose2Date: (f.status === 'damizlik' || isMated || Boolean(effectiveMateId))
-        ? (f.asiDose2Date || '2026-11-24')
-        : (f.asiDose2 ? (f.asiDose2Date || new Date().toISOString().slice(0, 10)) : '')
-    }), effectiveMateId || '', { moveFamilyWithCoop })
+      asiDose1: Boolean(f.asiDose1),
+      asiDose2: Boolean(f.asiDose2),
+      asiDose1Date: f.asiDose1 ? (f.asiDose1Date || new Date().toISOString().slice(0, 10)) : '',
+      asiDose2Date: f.asiDose2 ? (f.asiDose2Date || new Date().toISOString().slice(0, 10)) : ''
+    }), effectiveMateId || '', {
+      moveFamilyWithCoop,
+      syncMateKlips: Boolean(!isNew && rightCodeChanged && syncMateKlips),
+      syncChicksKlips: Boolean(!isNew && rightCodeChanged && syncChicksKlips)
+    })
     // Kayıt başarıyla gönderildi → ertelenen fotoğraf silmelerini uygula.
     if (pendingDeletes.length) {
       for (const name of pendingDeletes) api.photoDelete(name).catch(() => {})
@@ -379,10 +381,10 @@ export default function BirdForm({
    * Sayaç KÜMES BAZINDADIR: başka kümesdeki aynı renk numaraları bu kümesin
    * sırasını etkilemez (aynı klips her kümesde yeniden kullanılabilir).
    */
-  const footSuggest = (foot, code) => {
+  const footSuggest = useCallback((foot, code) => {
     const c = (code || '').trim()
     if (!c) return { used: [], next: '' }
-    const targetCoopId = resolveBirdCoopId(f, coopOptions)
+    const targetCoopId = resolveBirdCoopId({ coopId: f.coopId }, coopOptions)
     // 3 renkli veya tüm kümeslerde ortak olan klipsler (örn: KIRMIZI-SARI-SİYAH KLİPS):
     // Kullanıcı kuralı: Bu klips grubu her 3 kümeste de geçerlidir ve ortak tek sayaçla (sadece sayılarla) ilerler.
     const m = ringMatch(c)
@@ -405,10 +407,10 @@ export default function BirdForm({
     const pad = Math.max(2, used.reduce((w, s) => Math.max(w, /^\d+$/.test(s) && s.length > 1 ? s.length : 0), 0))
     const next = String(Math.max(...nums) + 1)
     return { used, next: next.padStart(pad, '0') }
-  }
+  }, [db.birds, f.id, f.coopId, coopOptions])
 
-  const leftSuggest = footSuggest('left', f.leftCode)
-  const rightSuggest = footSuggest('right', f.rightCode)
+  const leftSuggest = useMemo(() => footSuggest('left', f.leftCode), [footSuggest, f.leftCode])
+  const rightSuggest = useMemo(() => footSuggest('right', f.rightCode), [footSuggest, f.rightCode])
 
   async function addPhotos(source) {
     const r = await api.photoAdd(source)
@@ -435,15 +437,17 @@ export default function BirdForm({
   const targetCoopId = f.coopId || defaultCoopId
   // Eş adayları yalnızca kuşun kümesinden seçilir. A kümesini düzenlerken
   // B kümesinin kuşları eş listesinde görünmez.
-  const candidates = db.birds.filter(b =>
-    b.id !== f.id && birdInCoop(b, targetCoopId, db)
-  )
+  const candidates = useMemo(() => (
+    db.birds.filter(b => b.id !== f.id && birdInCoop(b, targetCoopId, db))
+  ), [db, f.id, targetCoopId])
 
   // Anne/baba adayları ise BÜTÜN kümeslerden gelir; seçicideki kümes
   // filtresi listeyi önce kuşun kendi kümesine daraltır. Kullanıcı filtreyi
   // değiştirince başka kümesdeki anne/baba da seçilebilir (ör. UÇAN SAYA
   // kümesindeki yavruya başka kümesdeki erkek babalık yapabilir).
-  const parentCandidates = db.birds.filter(b => b.id !== f.id)
+  const parentCandidates = useMemo(() => (
+    db.birds.filter(b => b.id !== f.id)
+  ), [db.birds, f.id])
   const coopIdOfBird = useCallback(
     b => resolveBirdCoopId(b, coopOptions),
     [coopOptions]
@@ -566,21 +570,22 @@ export default function BirdForm({
     selectedMate && !birdInCoop(selectedMate, targetCoopId, db)
   )
   const mateSex = f.sex || selectedMate?.sex
-  const kinship = !isNew && selectedMate && mateSex
-    ? relationshipCoefficient(db.birds, { ...f, sex: mateSex }, selectedMate)
-    : 0
+  const kinship = useMemo(() => {
+    if (isNew || !selectedMate || !mateSex) return 0
+    return relationshipCoefficient(db.birds, { id: f.id, damId: f.damId, sireId: f.sireId, sex: mateSex }, selectedMate)
+  }, [isNew, selectedMate, mateSex, db.birds, f.id, f.damId, f.sireId])
 
   // Seçilen eş ile bu kuş arasındaki soy bağı: ANNESİ, BABASI, KARDEŞİ…
   const relForMate = useMemo(() => {
     if (!selectedMate) return ''
-    return relationLabel(db.birds, { ...f, sex: mateSex || f.sex }, selectedMate)
-  }, [db.birds, f, mateSex, selectedMate])
+    return relationLabel(db.birds, { id: f.id, damId: f.damId, sireId: f.sireId, sex: mateSex || f.sex }, selectedMate)
+  }, [db.birds, f.id, f.damId, f.sireId, mateSex, f.sex, selectedMate])
 
   // Eski eş / ortak yavru durumu (akrabalık değildir)
   const sharedKids = useMemo(() => {
     if (!selectedMate) return []
-    return sharedOffspring(db.birds, f, selectedMate)
-  }, [db.birds, f, selectedMate])
+    return sharedOffspring(db.birds, { id: f.id }, selectedMate)
+  }, [db.birds, f.id, selectedMate])
 
   const allKlipsCodes = useMemo(() => {
     const s = db.settings || {}
@@ -593,8 +598,24 @@ export default function BirdForm({
     // Kuşlardaki eski veya hatalı kodları asla genel seçim listesine karıştırma!
     // Yalnızca şu an düzenlenen mevcut kuşun kendi üzerinde seçili olan kod varsa ekle
     const currentBirdCodes = [f?.code, f?.leftCode, f?.rightCode].filter(Boolean)
-    return sortTr([...new Set([...settingsCodes, ...currentBirdCodes, 'KIRMIZI-SARI-SİYAH KLİPS'])])
+    return sortTr([...new Set([...settingsCodes, ...currentBirdCodes, 'KIRMIZI-SARI-SİYAH KLİPS', 'BOŞ SLOT'])])
   }, [db.settings?.codes, db.settings?.singleCodes, db.settings?.dualCodes, db.settings?.rightCodes, db.settings?.leftCodes, f?.code, f?.leftCode, f?.rightCode])
+
+  const currentRightCode = trUpper((f.rightCode || '').trim())
+  const rightCodeChanged = Boolean(!isNew && currentRightCode && currentRightCode !== initialRightCodeRef.current)
+  const familyMateForKlips = useMemo(() => {
+    const mId = effectiveMateId || currentMateId
+    if (!mId) return null
+    return (db.birds || []).find(b => b.id === mId && !isGone(b)) || null
+  }, [db.birds, effectiveMateId, currentMateId])
+  const familyYavruChicksForKlips = useMemo(() => {
+    if (!bird?.id) return []
+    return (db.birds || []).filter(ch =>
+      !isGone(ch) &&
+      ch.status === 'yavru' &&
+      (ch.sireId === bird.id || ch.damId === bird.id)
+    )
+  }, [db.birds, bird?.id])
 
   const fosterCandidates = useMemo(() => {
     const adults = db?.birds?.filter(b => {
@@ -658,9 +679,9 @@ export default function BirdForm({
   }, [db.birds, db.pairings, f.id, f.fosterParentId])
 
   const handleKlipsCodesChange = (nextCodes) => {
-    if (onRightCodesChange) onRightCodesChange(nextCodes)
-    if (onLeftCodesChange) onLeftCodesChange(nextCodes)
-    if (onCodesChange) onCodesChange(nextCodes)
+    if (onCodesChange) return onCodesChange(nextCodes)
+    if (onRightCodesChange) return onRightCodesChange(nextCodes)
+    if (onLeftCodesChange) return onLeftCodesChange(nextCodes)
   }
 
   return (
@@ -955,6 +976,44 @@ export default function BirdForm({
                     ? 'Listede SAĞ ayak rengiyle görünecek.'
                     : 'Listede hangi ayakla görüneceği seçilmedi: sol doluysa sol, yoksa sağ.')}
               </div>
+
+              {rightCodeChanged && (familyMateForKlips || familyYavruChicksForKlips.length > 0) && (
+                <div style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'rgba(56, 189, 248, 0.1)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6
+                }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#38bdf8' }}>
+                    {dispTr(`Sağ ayak klipsi "${currentRightCode}" olarak değişti — aileye de uygulansın mı?`)}
+                  </div>
+                  {familyMateForKlips && (
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 12.5, fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={syncMateKlips}
+                        onChange={e => setSyncMateKlips(e.target.checked)}
+                        style={{ accentColor: '#38bdf8', width: 15, height: 15, cursor: 'pointer' }}
+                      />
+                      <span>{dispTr(`Eşinin (${ringOf(familyMateForKlips)}) sağ ayak klipsini de "${currentRightCode}" yap`)}</span>
+                    </label>
+                  )}
+                  {familyYavruChicksForKlips.length > 0 && (
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 12.5, fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={syncChicksKlips}
+                        onChange={e => setSyncChicksKlips(e.target.checked)}
+                        style={{ accentColor: '#38bdf8', width: 15, height: 15, cursor: 'pointer' }}
+                      />
+                      <span>{dispTr(`Mevcut yavru durumundaki ${familyYavruChicksForKlips.length} yavruda sol ayak klipsini "${currentRightCode}" yap`)}</span>
+                    </label>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1438,17 +1497,10 @@ export default function BirdForm({
                       setF(prev => {
                         const wasChick = prev.status === 'yavru' || prev.sex === '?' || wasOriginallyChick.current
                         const cleanName = wasChick && isAutoChickName(prev.name) ? '' : prev.name
-                        const isDam = st === 'damizlik'
                         return {
                           ...prev,
                           status: st,
                           name: cleanName,
-                          ...(isDam ? {
-                            asiDose1: true,
-                            asiDose2: true,
-                            asiDose1Date: prev.asiDose1Date || '2026-11-12',
-                            asiDose2Date: prev.asiDose2Date || '2026-11-24'
-                          } : {}),
                           ...(wasChick ? {
                             nestNo: '',
                             nestNo2: '',

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { applyTheme } from './themes.js'
-import { uid, ringOf, sortTr, isFormer, DURUM_ESKI, SEX, statusLabel, setGlobalCodeColors, dispTr, getAffectedFamilyBirdsForNest, currentMateIdOf, trUpper, isDualCode, isGone, trSearch, isKactiPending, kactiRemainingLabel, kactiRemainingHours } from './lib.js'
+import { uid, ringOf, sortTr, isFormer, DURUM_ESKI, SEX, statusLabel, setGlobalCodeColors, dispTr, getAffectedFamilyBirdsForNest, currentMateIdOf, trUpper, isDualCode, isEmptySlotKlips, isGone, trSearch, isKactiPending, kactiRemainingLabel, kactiRemainingHours } from './lib.js'
 import BirdList from './components/BirdList.jsx'
 import BirdForm from './components/BirdForm.jsx'
 import BirdDetail from './components/BirdDetail.jsx'
@@ -1023,23 +1023,24 @@ const upsertPairing = useCallback(async (p) => {
     })
   }, [apply, activeCoopId, changeCoop])
 
-  const setRightCodes = useCallback(async (codes) => {
+  const syncKlipsCodesSettings = useCallback(async (codes) => {
     const cur = dbRef.current
-    const sorted = sortTr(codes)
-    return saveSettings({ ...cur.settings, rightCodes: sorted, leftCodes: sorted, codes: sorted })
+    const sorted = sortTr([...new Set((codes || []).map(c => trUpper(String(c || '').trim())).filter(Boolean))])
+    const singleCodes = sorted.filter(c => !isDualCode(c) && !isEmptySlotKlips(c))
+    const dualCodes = sorted.filter(c => isDualCode(c))
+    return saveSettings({
+      ...cur.settings,
+      singleCodes,
+      dualCodes,
+      rightCodes: sorted,
+      leftCodes: sorted,
+      codes: sorted
+    })
   }, [saveSettings])
 
-  const setLeftCodes = useCallback(async (codes) => {
-    const cur = dbRef.current
-    const sorted = sortTr(codes)
-    return saveSettings({ ...cur.settings, rightCodes: sorted, leftCodes: sorted, codes: sorted })
-  }, [saveSettings])
-
-  const setCodes = useCallback(async (codes) => {
-    const cur = dbRef.current
-    const sorted = sortTr(codes)
-    return saveSettings({ ...cur.settings, rightCodes: sorted, leftCodes: sorted, codes: sorted })
-  }, [saveSettings])
+  const setRightCodes = syncKlipsCodesSettings
+  const setLeftCodes = syncKlipsCodesSettings
+  const setCodes = syncKlipsCodesSettings
 
   // Cins listesi KÜMES BAZINDADIR: her kümesin cinsleri kendi altında
   // saklanır, seçili kümesin listesi forma yansır. Klips renkleri ortak kalır.
@@ -1494,6 +1495,8 @@ const upsertPairing = useCallback(async (p) => {
         {view === 'incubation' && (
           <Incubation
             db={viewDb}
+            allDb={db}
+            activeCoop={activeCoop}
             onUpsertClutch={upsertClutch}
             onRemoveClutch={removeClutch}
             onUpsertPairing={upsertPairing}
@@ -1545,7 +1548,6 @@ const upsertPairing = useCallback(async (p) => {
             onSaveSettings={saveSettings}
             onNotify={notify}
             onOpenBird={openBird}
-            onUpsertBird={upsertBird}
           />
         )}
 
@@ -1634,6 +1636,50 @@ const upsertPairing = useCallback(async (p) => {
                 if (mate) parts.push('eşi')
                 if (chicks.length) parts.push(`${chicks.length} yavrusu`)
                 notify(`✅ Kuşla birlikte ${parts.join(' ve ')} da yeni kümese taşındı!`)
+              }
+            }
+
+            if ((opts?.syncMateKlips || opts?.syncChicksKlips) && saved.rightCode) {
+              const cur = dbRef.current
+              const updatedParts = []
+              if (opts.syncMateKlips) {
+                const targetMateId = mateId || currentMateIdOf(cur.pairings, saved)
+                const mateObj = targetMateId ? cur.birds.find(x => x.id === targetMateId && !isGone(x)) : null
+                if (mateObj) {
+                  const autoTag = mateObj.sex === 'F' ? 'ANNE' : mateObj.sex === 'M' ? 'BABA' : ''
+                  await upsertBird(normalizeBird({
+                    ...mateObj,
+                    code: '',
+                    number: '',
+                    rightCode: saved.rightCode,
+                    rightNumber: mateObj.rightNumber || autoTag || mateObj.number || '',
+                    listFoot: mateObj.listFoot || 'right'
+                  }))
+                  updatedParts.push('eşi')
+                }
+              }
+              if (opts.syncChicksKlips) {
+                const yavruChicks = cur.birds.filter(ch =>
+                  !isGone(ch) &&
+                  ch.status === 'yavru' &&
+                  (ch.sireId === saved.id || ch.damId === saved.id)
+                )
+                for (const ch of yavruChicks) {
+                  await upsertBird(normalizeBird({
+                    ...ch,
+                    code: '',
+                    number: '',
+                    leftCode: saved.rightCode,
+                    leftNumber: ch.leftNumber || ch.number || '',
+                    listFoot: ch.listFoot === 'right' ? 'right' : 'left'
+                  }))
+                }
+                if (yavruChicks.length > 0) {
+                  updatedParts.push(`${yavruChicks.length} yavrusu`)
+                }
+              }
+              if (updatedParts.length > 0) {
+                notify(`✅ ${updatedParts.join(' ve ')} klips rengi "${saved.rightCode}" olarak güncellendi!`)
               }
             }
 

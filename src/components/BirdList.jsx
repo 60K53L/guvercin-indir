@@ -1,11 +1,12 @@
-import { useMemo, useState, useCallback, useEffect } from 'react'
-import { SEX, ringOf, compareBirds, statusLabel, isFormer, sortTr, statusFilterOptions, treatmentStatusLabel, foldTr, isDualCode, footCode, footNumber, dispTr, ringChip, ringMatch, trSearch, isGone, fmtDate, isAutoChickName, isKactiPending, kactiRemainingLabel, kactiRemainingHours, getVaccineInfo } from '../lib.js'
+import { useMemo, useState, useCallback, useEffect, useRef } from 'react'
+import { SEX, ringOf, compareBirds, statusLabel, isFormer, sortTr, statusFilterOptions, treatmentStatusLabel, foldTr, isDualCode, isTripleKlipsCode, isEmptySlotKlips, footCode, footNumber, dispTr, ringChip, ringMatch, trSearch, isGone, fmtDate, isAutoChickName, isKactiPending, kactiRemainingLabel, kactiRemainingHours, getVaccineInfo, readSessionState, writeSessionState } from '../lib.js'
 import { coopMatingBreakdown, resolveBirdCoopId, coopList, sortCinsi, isCifthaneCoop as isCifthaneHelper, normNestNo, isConflictingCrossCoopFoster } from '../coops.js'
 import { PhotoImg, openPhoto } from './PhotoViewer.jsx'
 import Ring from './Ring.jsx'
 import CodePicker from './CodePicker.jsx'
 import CoopTag from './CoopTag.jsx'
 import { ENABLE_LOFT_CHECK } from './LoftCheck.jsx'
+import { fitFontSize } from '../fitText.js'
 
 // Kuş listesinin dikey kaydırma pozisyonunu saklar.
 // Kullanıcı profil kartına gidip "KUŞ LİSTESİNE DÖN" dediğinde kalınan yere döner.
@@ -15,20 +16,32 @@ try {
   if (s) savedBirdListScroll = Number(s) || 0
 } catch {}
 
+const FILTERS_STORAGE_KEY = 'guvercin:bird_list_filters'
+
 export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, onBirdReturned, onBirdDefinitiveKacti }) {
   const coops = useMemo(() => coopList(db), [db.settings])
-  const [q, setQ] = useState('')
-  const [sex, setSex] = useState('')
-  const [status, setStatus] = useState('')
-  const [code, setCode] = useState('')
-  const [cinsi, setCinsi] = useState('')
-  const [photoOnly, setPhotoOnly] = useState(false)
+  const [initFilters] = useState(() => readSessionState(FILTERS_STORAGE_KEY))
+  const [q, setQ] = useState(() => initFilters.q || '')
+  const [sex, setSex] = useState(() => initFilters.sex || '')
+  const [status, setStatus] = useState(() => initFilters.status || '')
+  const [code, setCode] = useState(() => initFilters.code || '')
+  const [cinsi, setCinsi] = useState(() => initFilters.cinsi || '')
+  const [photoOnly, setPhotoOnly] = useState(() => Boolean(initFilters.photoOnly))
   // Cinsiyeti girilmemiş kuşları topluca bulmak için. Yeni kuş kaydında
   // cinsiyet boş kalabiliyor; o kuşlar eş listesinde de görünmediği için
   // eksikleri görmek zorlaşıyordu.
-  const [sexMissing, setSexMissing] = useState(false)
-  const [uncheckedOnly, setUncheckedOnly] = useState(false)
-  const [showMated, setShowMated] = useState(false)
+  const [sexMissing, setSexMissing] = useState(() => Boolean(initFilters.sexMissing))
+  const [uncheckedOnly, setUncheckedOnly] = useState(() => Boolean(initFilters.uncheckedOnly))
+  const [showMated, setShowMated] = useState(() => Boolean(initFilters.showMated))
+  const [isNarrowScreen, setIsNarrowScreen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 720 : false
+  )
+
+  useEffect(() => {
+    const onResize = () => setIsNarrowScreen(window.innerWidth <= 720)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
 
   // Sayfa kaydırıldıkça pozisyonu güncelle
   useEffect(() => {
@@ -79,14 +92,24 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
   }, [onOpen])
 
   // "Klips Rengiyle Bul": sağ/sol ayak klips rengi seçimi ve bulucu penceresi.
-  const [rightSel, setRightSel] = useState('')
-  const [leftSel, setLeftSel] = useState('')
+  const [rightSel, setRightSel] = useState(() => initFilters.rightSel || '')
+  const [leftSel, setLeftSel] = useState(() => initFilters.leftSel || '')
   const [findOpen, setFindOpen] = useState(false)
-  const [nestFilter, setNestFilter] = useState('')
+  const [nestFilter, setNestFilter] = useState(() => initFilters.nestFilter || '')
+  const prevCoopIdRef = useRef(activeCoop?.id)
 
   useEffect(() => {
-    setNestFilter('')
+    if (prevCoopIdRef.current !== activeCoop?.id) {
+      prevCoopIdRef.current = activeCoop?.id
+      setNestFilter('')
+    }
   }, [activeCoop?.id])
+
+  useEffect(() => {
+    writeSessionState(FILTERS_STORAGE_KEY, {
+      q, sex, status, code, cinsi, photoOnly, sexMissing, uncheckedOnly, showMated, nestFilter, rightSel, leftSel
+    })
+  }, [q, sex, status, code, cinsi, photoOnly, sexMissing, uncheckedOnly, showMated, nestFilter, rightSel, leftSel])
 
   const isCifthaneCoop = useMemo(() => isCifthaneHelper(activeCoop), [activeCoop])
 
@@ -109,12 +132,10 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
   const rows = useMemo(() => {
     // Türkçe arama: foldTr, ı/İ/i/I harflerinin hepsini aynı forma indirger.
     const tokens = foldTr(q.trim()).split(/\s+/).filter(Boolean)
-    const normCode = s => foldTr(String(s || '')).replace(/[\s-]+/g, ' ').trim()
-    const targetCodeNorm = code && code !== '__gone__' && code !== '__none__' ? normCode(code) : ''
 
     return db.birds
       .filter(b => {
-        if (sex && b.sex !== sex) return false
+        if (sex === '?' ? (b.sex !== '?' && Boolean(b.sex)) : (sex && b.sex !== sex)) return false
         if (status && (b.status || '') !== status) return false
         if (code === '__gone__') {
           if (!isGone(b)) return false
@@ -122,14 +143,8 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
           if (isGone(b) || (b.code || b.leftCode || b.rightCode || '').trim()) return false
         } else if (code) {
           if (isGone(b)) return false
-          const bCodes = [b.code, b.leftCode, b.rightCode].filter(Boolean).map(normCode)
-          const targetCore = targetCodeNorm.replace(/\bKLIPS\b/g, '').trim()
-          const matchesCode = bCodes.some(c => {
-            if (c === targetCodeNorm) return true
-            const cCore = c.replace(/\bKLIPS\b/g, '').trim()
-            return cCore === targetCore || c.includes(targetCore) || targetCodeNorm.includes(cCore)
-          })
-          if (!matchesCode) return false
+          const bCodes = [b.code, b.leftCode, b.rightCode].filter(Boolean)
+          if (!bCodes.some(c => matchesExactKlipsCode(c, code))) return false
         }
         if (cinsi && (b.cinsi || '') !== cinsi) return false
         if (nestFilter) {
@@ -175,6 +190,7 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
       if (b.leftCode) set.add(b.leftCode)
       if (b.rightCode) set.add(b.rightCode)
     }
+    set.add('BOŞ SLOT')
     return sortTr([...set].filter(Boolean))
   }, [db.birds])
 
@@ -217,6 +233,7 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
     setQ(''); setSex(''); setStatus(''); setCode(''); setCinsi(''); setNestFilter('')
     setPhotoOnly(false); setSexMissing(false); setUncheckedOnly(false)
     setRightSel(''); setLeftSel('')
+    try { sessionStorage.removeItem(FILTERS_STORAGE_KEY) } catch {}
   }
 
   // Cinsiyeti eksik kuş sayısı — filtre başlığında gösterilir.
@@ -508,22 +525,26 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
         return a.nestNo.localeCompare(b.nestNo, 'tr-TR', { numeric: true, sensitivity: 'base' })
       })
 
-      // Numarası olmayanlar alfabetik tek/çift
+      // Numarası olmayanlar alfabetik tek/çift, 3 renkliler ve BOŞ SLOT en altta
       const nonNested = namedGroups.filter(g => !g.nestNo)
       nonNested.sort((a, b) => a.code.localeCompare(b.code, 'tr-TR', { sensitivity: 'base' }))
-      const singles = nonNested.filter(g => !isDualCode(g.code))
-      const duals = nonNested.filter(g => isDualCode(g.code))
+      const singles = nonNested.filter(g => !isDualCode(g.code) && !isTripleKlipsCode(g.code) && !isEmptySlotKlips(g.code))
+      const duals = nonNested.filter(g => isDualCode(g.code) && !isTripleKlipsCode(g.code) && !isEmptySlotKlips(g.code))
+      const triples = nonNested.filter(g => isTripleKlipsCode(g.code) && !isEmptySlotKlips(g.code))
+      const emptySlots = nonNested.filter(g => isEmptySlotKlips(g.code))
 
-      orderedGroups = [...nestedGroups, ...singles, ...duals]
+      orderedGroups = [...nestedGroups, ...singles, ...duals, ...triples, ...emptySlots]
     } else {
       // DİĞER TÜM KÜMESLERDE (DAMIZLIK, UÇAN KUŞLAR, TAHTA KÜMES VB.):
-      // Standart klips rengi alfabetik sırası (önce tek renkler, sonra çift renkler)!
+      // Standart klips rengi alfabetik sırası (tek renkler → çift renkler → 3 renkli → BOŞ SLOT en altta)!
       // Çifthane davranışı uygulanmaz; yuva numarası olan gruplar başa fırlatılmaz.
       namedGroups.sort((a, b) => a.code.localeCompare(b.code, 'tr-TR', { sensitivity: 'base' }))
-      const singles = namedGroups.filter(g => !isDualCode(g.code))
-      const duals = namedGroups.filter(g => isDualCode(g.code))
+      const singles = namedGroups.filter(g => !isDualCode(g.code) && !isTripleKlipsCode(g.code) && !isEmptySlotKlips(g.code))
+      const duals = namedGroups.filter(g => isDualCode(g.code) && !isTripleKlipsCode(g.code) && !isEmptySlotKlips(g.code))
+      const triples = namedGroups.filter(g => isTripleKlipsCode(g.code) && !isEmptySlotKlips(g.code))
+      const emptySlots = namedGroups.filter(g => isEmptySlotKlips(g.code))
 
-      orderedGroups = [...singles, ...duals]
+      orderedGroups = [...singles, ...duals, ...triples, ...emptySlots]
     }
 
     const noneGroup = map.get('__none__')
@@ -923,14 +944,15 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
           <CodePicker
             items={[
               { value: 'F', label: dispTr(SEX.F), badgeClass: 'F' },
-              { value: 'M', label: dispTr(SEX.M), badgeClass: 'M' }
+              { value: 'M', label: dispTr(SEX.M), badgeClass: 'M' },
+              { value: '?', label: dispTr(SEX['?'] || 'CİNSİYETİ BELLİ DEĞİL'), badgeClass: 'yavru' }
             ]}
             value={sex}
             onChange={setSex}
             selectOnly
-            placeholder={dispTr('DİŞİ / ERKEK')}
-            emptyLabel={dispTr('DİŞİ / ERKEK')}
-            clearLabel={dispTr('— Tümü (Dişi & Erkek) —')}
+            placeholder={dispTr('CİNSİYET')}
+            emptyLabel={dispTr('CİNSİYET')}
+            clearLabel={dispTr('— Tümü (Tüm Cinsiyetler) —')}
             title="Cinsiyet Filtresi"
             buttonStyle={{ height: 36, padding: '8px 10px' }}
           />
@@ -1109,7 +1131,7 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
                       <span
                         className="ring ring-chip"
                         style={{
-                          ...groupChipStyle('ÖLEN / KAÇTI / SATILDI'),
+                          ...groupChipStyle('ÖLEN / KAÇTI / SATILDI', isNarrowScreen),
                           background: 'rgba(239, 68, 68, 0.22)',
                           color: '#f87171',
                           border: '1px solid rgba(239, 68, 68, 0.45)',
@@ -1119,11 +1141,11 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
                         {dispTr('ÖLEN / KAÇTI / SATILDI')}
                       </span>
                     ) : group.isNone ? (
-                      <span className="ring ring-chip ring-chip-none" style={groupChipStyle('KLİPSSİZ / TANIMSIZ')}>
+                      <span className="ring ring-chip ring-chip-none" style={groupChipStyle('KLİPSSİZ / TANIMSIZ', isNarrowScreen)}>
                         {dispTr('KLİPSSİZ / TANIMSIZ')}
                       </span>
                     ) : (
-                      <Ring text={group.code} style={groupChipStyle(group.code)} />
+                      <Ring text={group.code} style={groupChipStyle(group.code, isNarrowScreen)} />
                     )}
                     <span className="bird-group-count">{group.totalCount} {dispTr('Kuş')}</span>
                     <div className="bird-group-tags">
@@ -1134,7 +1156,7 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
                         <span className="tag F" title="Dişi Kuş Sayısı">{group.femaleCount} {dispTr('D')}</span>
                       )}
                       {group.chickCount > 0 && (
-                        <span className="tag yavru" title="Yavru Kuş Sayısı">{group.chickCount} {dispTr('Yavru')}</span>
+                        <span className="tag yavru" title="Yavru Kuş Sayısı">{group.chickCount} {dispTr('Y')}</span>
                       )}
                       {group.unknownSexCount > 0 && !group.chickCount && (
                         <span className="tag" title="Cinsiyeti Eksik / Belirsiz">{group.unknownSexCount} {dispTr('?')}</span>
@@ -1150,7 +1172,7 @@ export default function BirdList({ db, allDb, stats, onOpen, onNew, activeCoop, 
                           }}
                           title={dispTr('Başka kuşa evlatlık verilmiş yavrular (kümes mevcudiyet sayımına dahil edilmez)')}
                         >
-                          🍼 {group.fosterOutCount} {dispTr('Evlatlık')}
+                          🍼 {group.fosterOutCount} {dispTr('E')}
                         </span>
                       )}
                     </div>
@@ -1423,19 +1445,20 @@ function footLines(b) {
  * Uzun grup adlarının (ör. KAHVERENGİ BEYAZ KLİPS veya KLİPSSİZ / TANIMSIZ)
  * kart başlığında kırpılmadan ve satırı taşırmadan tek satıra sığması için dinamik boyutlandırma.
  */
-function groupChipStyle(code) {
+function groupChipStyle(code, isNarrow = false) {
   if (!code) return undefined
-  const len = code.length
-  if (len > 18) {
-    return { fontSize: '9px', letterSpacing: '-0.35px', padding: '0 3px' }
+  const maxInnerW = isNarrow ? 98 : 142
+  const maxFont = isNarrow ? 10.5 : 12
+  const px = fitFontSize(dispTr(code), maxInnerW, {
+    font: '700 12px "Segoe UI", system-ui, -apple-system, sans-serif',
+    max: maxFont,
+    min: 6
+  })
+  return {
+    fontSize: `${px}px`,
+    letterSpacing: px <= 8.5 ? '-0.3px' : '-0.15px',
+    padding: '0 2px'
   }
-  if (len > 14) {
-    return { fontSize: '9.5px', letterSpacing: '-0.2px', padding: '0 4px' }
-  }
-  if (len > 10) {
-    return { fontSize: '10.5px', letterSpacing: '-0.1px', padding: '0 4px' }
-  }
-  return undefined
 }
 
 /**
@@ -1971,9 +1994,15 @@ function PairSquare({ bird, role, isFemale, onOpen, coops = [], activeCoopId = '
  * mutlaka karşısına gelir. Renk karşılaştırması foldTr ile yapılır; böylece
  * "MAVİ" ↔ "MAVI", "YEŞİL" ↔ "YESIL" gibi yazımlar da eşleşir.
  */
+function matchesExactKlipsCode(birdCode, selectedCode) {
+  const norm = s => foldTr(String(s || '')).replace(/[\s-]+/g, ' ').replace(/\bklips\b/g, '').trim()
+  const a = norm(birdCode)
+  const b = norm(selectedCode)
+  return Boolean(a && b && a === b)
+}
+
 function birdHasClipColor(b, color, foot) {
-  const target = foldTr(color)
-  if (!target) return true
+  if (!String(color || '').trim()) return true
   const texts = []
   if (foot === 'right') {
     if (b.rightCode) texts.push(b.rightCode)
@@ -1982,7 +2011,7 @@ function birdHasClipColor(b, color, foot) {
     if (b.leftCode) texts.push(b.leftCode)
     else if (!b.rightCode && b.code) texts.push(b.code)
   }
-  return texts.some(t => foldTr(t).includes(target))
+  return texts.some(t => matchesExactKlipsCode(t, color))
 }
 
 /**
